@@ -12,45 +12,85 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
   release:
     name: Build, package, and draft release
     runs-on: macos-26
+    # Signing secrets live in this environment; protect it with required
+    # reviewers and a v* tag rule (see CONTRIBUTING.md).
+    environment: release
+    permissions:
+      contents: write
+    env:
+      # Forks may build ad-hoc for testing; the upstream repo must ship a
+      # Developer ID signed and notarized build or fail.
+      REQUIRE_NOTARIZATION: ${{ github.repository == 'akshaymaloo/filament' && '1' || '' }}
     steps:
       - name: Determine tag
         id: tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ inputs.tag }}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
           else
             TAG="${GITHUB_REF#refs/tags/}"
+          fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Release tags must look like vX.Y.Z"
+            exit 1
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
 
+      # A bare name would let a branch with the same name win over the tag.
       - uses: actions/checkout@v4
         with:
-          ref: ${{ steps.tag.outputs.tag }}
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+
+      - name: Verify checkout is the tagged commit
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          REMOTE="$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}")"
+          EXPECTED="$(printf '%s\n' "$REMOTE" | awk -v ref="refs/tags/$TAG^{}" '$2 == ref { print $1 }')"
+          if [ -z "$EXPECTED" ]; then
+            EXPECTED="$(printf '%s\n' "$REMOTE" | awk -v ref="refs/tags/$TAG" '$2 == ref { print $1 }')"
+          fi
+          ACTUAL="$(git rev-parse HEAD)"
+          if [ -z "$EXPECTED" ] || [ "$EXPECTED" != "$ACTUAL" ]; then
+            echo "::error::Checked out $ACTUAL, but tag $TAG points to ${EXPECTED:-nothing}"
+            exit 1
+          fi
+          echo "Building $TAG at $ACTUAL"
 
       - name: Show Xcode version
         run: xcodebuild -version
 
       - name: Verify tag matches MARKETING_VERSION
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
         run: |
           PROJECT_VERSION="$(sed -n 's/^ *MARKETING_VERSION: *"\(.*\)"/\1/p' project.yml | head -1)"
-          if [ "$PROJECT_VERSION" != "${{ steps.tag.outputs.version }}" ]; then
-            echo "::error::tag v${{ steps.tag.outputs.version }} does not match MARKETING_VERSION $PROJECT_VERSION in project.yml"
+          if [ "$PROJECT_VERSION" != "$VERSION" ]; then
+            echo "::error::tag v$VERSION does not match MARKETING_VERSION $PROJECT_VERSION in project.yml"
             exit 1
           fi
-          echo "Tag ${{ steps.tag.outputs.tag }} matches MARKETING_VERSION $PROJECT_VERSION"
+          echo "Tag v$VERSION matches MARKETING_VERSION $PROJECT_VERSION"
 
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      # Developer ID signing + notarization are enabled when these repository
-      # secrets exist; without them (e.g. on forks) the build is ad-hoc signed.
+      # Developer ID signing + notarization use these secrets of the `release`
+      # environment. They are required on the upstream repository; forks
+      # without them get an ad-hoc build.
       #   MACOS_CERTIFICATE_P12_BASE64  base64 of the exported "Developer ID Application" .p12
       #   MACOS_CERTIFICATE_PASSWORD    password of that .p12
       #   NOTARY_KEY_P8_BASE64          base64 of the App Store Connect API key (.p8)
@@ -63,8 +103,16 @@ jobs:
           NOTARY_KEY_P8_BASE64: ${{ secrets.NOTARY_KEY_P8_BASE64 }}
         run: |
           if [ -z "$CERT_P12_BASE64" ]; then
+            if [ -n "$REQUIRE_NOTARIZATION" ]; then
+              echo "::error::MACOS_CERTIFICATE_P12_BASE64 is missing; refusing to publish an ad-hoc build."
+              exit 1
+            fi
             echo "::warning::No signing certificate secret; building ad-hoc (Gatekeeper will warn users)."
             exit 0
+          fi
+          if [ -z "$NOTARY_KEY_P8_BASE64" ] && [ -n "$REQUIRE_NOTARIZATION" ]; then
+            echo "::error::NOTARY_KEY_P8_BASE64 is missing; refusing to publish an unnotarized build."
+            exit 1
           fi
           KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
           KEYCHAIN_PASSWORD="$(uuidgen)"
@@ -74,7 +122,11 @@ jobs:
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
           security import "$RUNNER_TEMP/cert.p12" -P "$CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
           security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
-          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          SEARCH_LIST=("$KEYCHAIN")
+          while IFS= read -r existing; do
+            [ -n "$existing" ] && SEARCH_LIST+=("$existing")
+          done < <(security list-keychains -d user | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//')
+          security list-keychains -d user -s "${SEARCH_LIST[@]}"
           rm -f "$RUNNER_TEMP/cert.p12"
           IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)"
           if [ -z "$IDENTITY" ]; then
@@ -101,9 +153,11 @@ jobs:
 
       - name: Remove signing material
         if: always()
+        env:
+          KEYCHAIN: ${{ steps.signing.outputs.keychain }}
         run: |
-          if [ -n "${{ steps.signing.outputs.keychain }}" ]; then
-            security delete-keychain "${{ steps.signing.outputs.keychain }}" || true
+          if [ -n "$KEYCHAIN" ]; then
+            security delete-keychain "$KEYCHAIN" || true
           fi
           rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/cert.p12"
 
@@ -116,23 +170,30 @@ jobs:
       - name: Create or update draft release
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.tag.outputs.version }}
         run: |
-          TAG="${{ steps.tag.outputs.tag }}"
-          VERSION="${{ steps.tag.outputs.version }}"
           NOTES_FILE="docs/release-notes/$TAG.md"
 
-          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            echo "Release $TAG already exists — uploading assets"
-            gh release upload "$TAG" dist/* --repo "${{ github.repository }}" --clobber
+          if IS_DRAFT="$(gh release view "$TAG" --repo "$REPO" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            if [ "$IS_DRAFT" != "true" ]; then
+              echo "::error::Release $TAG is already published; refusing to replace its assets."
+              exit 1
+            fi
+            echo "Draft release $TAG already exists — uploading assets"
+            gh release upload "$TAG" dist/* --repo "$REPO" --clobber
           elif [ -f "$NOTES_FILE" ]; then
             gh release create "$TAG" dist/* \
-              --repo "${{ github.repository }}" \
+              --repo "$REPO" \
+              --verify-tag \
               --draft \
               --title "Filament $VERSION" \
               --notes-file "$NOTES_FILE"
           else
             gh release create "$TAG" dist/* \
-              --repo "${{ github.repository }}" \
+              --repo "$REPO" \
+              --verify-tag \
               --draft \
               --title "Filament $VERSION" \
               --generate-notes
