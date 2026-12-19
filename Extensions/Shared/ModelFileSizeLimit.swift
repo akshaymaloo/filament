@@ -1,11 +1,10 @@
 import Foundation
 
 /// Rejects mesh files too large for a Quick Look host before any parsing.
-/// Text formats (ASCII STL/PLY, OBJ) are decoded into a `String` and
-/// tokenized up front, so they cost many times their file size before the
-/// triangle cap can trigger; binary meshes are bounded by the triangle cap
-/// and only need a looser limit. 3MF packages are left to the loader's
-/// archive limits.
+/// Text formats (ASCII STL/PLY, OBJ) spend far more bytes per triangle than
+/// binary ones, so they get a stricter limit; binary meshes are bounded by
+/// the triangle cap and only need a looser one. 3MF packages are left to the
+/// loader's archive limits.
 struct ModelFileSizeLimit {
     var maxTextBytes: Int
     var maxBinaryBytes: Int
