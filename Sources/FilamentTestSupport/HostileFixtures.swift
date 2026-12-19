@@ -27,8 +27,6 @@ public enum HostileFixtures {
         """
     }
 
-    /// Packs a root model part plus optional `model_settings.config`, a
-    /// three-colour `project_settings.config` palette, and extra entries.
     public static func package(model: String, modelSettings: String? = nil, palette: Bool = false, extraEntries: [(String, Data)] = []) -> Data {
         var writer = ZipWriter()
         writer.addEntry(path: "_rels/.rels", data: Data(relsXML.utf8), method: .deflate)
@@ -58,11 +56,6 @@ public enum HostileFixtures {
         return package(model: model, modelSettings: settings, palette: true)
     }
 
-    /// Bambu-style layout: root object 2 is a component pointing into an
-    /// external part whose object id is 1. `model_settings.config` gives
-    /// object 2 extruder `objectExtruder` and, when `partExtruder` is set,
-    /// its part 1 that extruder. A decoy top-level object 1 with extruder 2
-    /// must not be applied to the external leaf.
     public static func componentObjectWithExtruders(objectExtruder: Int, partExtruder: Int?) -> Data {
         let root = modelXML(
             resources: "<object id=\"2\" type=\"model\"><components><component p:path=\"/3D/Objects/object_1.model\" objectid=\"1\"/></components></object>",
@@ -84,9 +77,6 @@ public enum HostileFixtures {
         ])
     }
 
-    /// A mesh object whose `<part>` entry (listed after the object's own
-    /// extruder) names a different extruder; the part must not override
-    /// the object's base extruder.
     public static func meshObjectWithPartMetadata() -> Data {
         let model = modelXML(resources: "<object id=\"1\" type=\"model\">\(triangleObject)</object>", build: "<item objectid=\"1\"/>")
         let settings = """
@@ -98,7 +88,6 @@ public enum HostileFixtures {
 
     // MARK: - Plates
 
-    /// Three plates that all claim `plater_id` 1.
     public static func duplicatePlateIds() -> Data {
         let model = modelXML(resources: "<object id=\"1\" type=\"model\">\(triangleObject)</object>", build: "<item objectid=\"1\"/>")
         let plate = "<plate><metadata key=\"plater_id\" value=\"1\"/><model_instance><metadata key=\"object_id\" value=\"1\"/></model_instance></plate>"
@@ -107,8 +96,6 @@ public enum HostileFixtures {
 
     // MARK: - Component graphs
 
-    /// An acyclic chain: object `length` -> `length - 1` -> ... -> 1, where
-    /// object 1 is a single triangle.
     public static func componentChain(length: Int) -> Data {
         var resources = "<object id=\"1\" type=\"model\">\(triangleObject)</object>"
         for id in 2...max(2, length) {
@@ -119,7 +106,6 @@ public enum HostileFixtures {
 
     // MARK: - Amplification
 
-    /// A strip of `triangles` disjoint triangles as one mesh object.
     static func stripObject(id: Int, triangles: Int) -> String {
         var vertices = "", tris = ""
         for i in 0..<triangles {
@@ -129,8 +115,6 @@ public enum HostileFixtures {
         return "<object id=\"\(id)\" type=\"model\"><mesh><vertices>\(vertices)</vertices><triangles>\(tris)</triangles></mesh></object>"
     }
 
-    /// One `triangles`-triangle object listed `instances` times on each of
-    /// `plates` plates in `model_settings.config`.
     public static func plateAmplification(triangles: Int, instances: Int, plates: Int = 1) -> Data {
         let model = modelXML(resources: stripObject(id: 1, triangles: triangles), build: "<item objectid=\"1\"/>")
         let instance = "<model_instance><metadata key=\"object_id\" value=\"1\"/></model_instance>"
@@ -143,8 +127,6 @@ public enum HostileFixtures {
         return package(model: model, modelSettings: settings)
     }
 
-    /// An object with `vertices` vertices but one triangle, instanced
-    /// `instances` times through components.
     public static func vertexAmplification(vertices: Int, instances: Int) -> Data {
         let leaf = "<object id=\"1\" type=\"model\"><mesh><vertices>"
             + String(repeating: "<vertex x=\"0\" y=\"0\" z=\"0\"/>", count: max(3, vertices - 2))

@@ -47,8 +47,7 @@ final class HostileInputTests: XCTestCase {
 
     func testLongComponentChainResolvesOnSmallStack() async throws {
         let data = HostileFixtures.componentChain(length: 50_000)
-        // Cooperative-pool threads have a 512 KB stack, where the old
-        // recursive resolver crashed at ~1,300 levels.
+        // Cooperative-pool threads have only a 512 KB stack.
         let triangles = try await Task.detached {
             try ThreeMFLoader().load(data: data).plates.first?.mesh.triangleCount
         }.value
@@ -75,7 +74,6 @@ final class HostileInputTests: XCTestCase {
     }
 
     func testPlateAssemblyIsChargedAgainstTriangleBudget() {
-        // Each plate on its own is under budget; together they aren't.
         let data = HostileFixtures.plateAmplification(triangles: 100, instances: 1, plates: 20)
         let loader = ThreeMFLoader(options: ThreeMFLoader.Options(maxTriangles: 1_000))
         XCTAssertThrowsError(try loader.load(data: data)) { error in
