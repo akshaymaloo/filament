@@ -333,7 +333,7 @@ public enum PLYParser {
                 }
 
                 if isVertex {
-                    positions.append(SIMD3<Float>(Float(xv), Float(yv), Float(zv)))
+                    positions.append(SIMD3<Float>(Float(xv), Float(yv), Float(zv)).finiteOrZero)
                 }
                 if isFace {
                     guard faceIndices.count >= 3 else {

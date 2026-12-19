@@ -143,7 +143,7 @@ public enum STLParser {
                 let x = try reader.f32(offset); offset += 4
                 let y = try reader.f32(offset); offset += 4
                 let z = try reader.f32(offset); offset += 4
-                triIndices.append(builder.index(for: SIMD3<Float>(x, y, z)))
+                triIndices.append(builder.index(for: SIMD3<Float>(x, y, z).finiteOrZero))
             }
             offset += 2 // attribute byte count
             indices.append(contentsOf: triIndices)
@@ -177,7 +177,7 @@ public enum STLParser {
                       let z = Float(tokens[i + 3]) else {
                     throw FilamentError.malformedMesh("STL ASCII 'vertex' line missing numeric components.")
                 }
-                pendingTriangleIndices.append(builder.index(for: SIMD3<Float>(x, y, z)))
+                pendingTriangleIndices.append(builder.index(for: SIMD3<Float>(x, y, z).finiteOrZero))
                 if pendingTriangleIndices.count == 3 {
                     indices.append(contentsOf: pendingTriangleIndices)
                     pendingTriangleIndices.removeAll(keepingCapacity: true)

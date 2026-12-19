@@ -108,7 +108,8 @@ enum MeshResolver {
                 guard context.resolvedTriangles <= context.triangleLimit else {
                     throw FilamentError.meshTooLarge(triangles: context.resolvedTriangles, limit: context.triangleLimit)
                 }
-                let transformed = mesh.positions.map { transform.apply(to: $0) }
+                // Finite transforms can still compose or apply to ±inf.
+                let transformed = mesh.positions.map { transform.apply(to: $0).finiteOrZero }
                 // Per-triangle palette index: a painted triangle (paintState >= 1)
                 // uses its own decoded extruder; otherwise it falls back to the
                 // inherited extruder (default 1, i.e. palette index 0).

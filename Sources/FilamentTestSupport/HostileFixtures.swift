@@ -167,4 +167,61 @@ public enum HostileFixtures {
         extra.append(("metadata/PLATE_1.PNG", TinyPNGFixture.data))
         return package(model: modelXML(resources: resources, build: "<item objectid=\"2\"/>"), modelSettings: settings, extraEntries: extra)
     }
+
+    public static func itemWithTransform(_ transform: String) -> Data {
+        let model = modelXML(resources: "<object id=\"1\" type=\"model\">\(triangleObject)</object>",
+                             build: "<item objectid=\"1\" transform=\"\(transform)\"/>")
+        return package(model: model)
+    }
+
+    /// Two components whose finite scales multiply past `Float.greatestFiniteMagnitude`.
+    public static func overflowingComposedTransform() -> Data {
+        let resources = "<object id=\"1\" type=\"model\">\(triangleObject)</object>"
+            + "<object id=\"2\" type=\"model\"><components><component objectid=\"1\" transform=\"1e30 0 0 0 1 0 0 0 1 0 0 0\"/></components></object>"
+        return package(model: modelXML(resources: resources, build: "<item objectid=\"2\" transform=\"1e30 0 0 0 1 0 0 0 1 0 0 0\"/>"))
+    }
+
+    public static let nonFiniteASCIISTL = Data("""
+    solid x
+    facet normal 0 0 0
+    outer loop
+    vertex 0 0 0
+    vertex 1 0 0
+    vertex nan 1 inf
+    endloop
+    endfacet
+    endsolid x
+
+    """.utf8)
+
+    public static var nonFiniteBinarySTL: Data {
+        var data = Data(count: 80)
+        data.append(contentsOf: [1, 0, 0, 0])
+        data.append(contentsOf: [UInt8](repeating: 0, count: 12))
+        for value in [Float.nan, .infinity, -.infinity, 1, 0, 0, 0, 1, 0] {
+            withUnsafeBytes(of: value.bitPattern.littleEndian) { data.append(contentsOf: $0) }
+        }
+        data.append(contentsOf: [0, 0])
+        return data
+    }
+
+    public static let nonFiniteOBJ = Data("v nan inf -inf\nv 1 0 0\nv 0 1 0\nf 1 2 3\n".utf8)
+
+    /// `1e39` is a finite double that overflows `Float`.
+    public static let nonFinitePLY = Data("""
+    ply
+    format ascii 1.0
+    element vertex 3
+    property double x
+    property double y
+    property double z
+    element face 1
+    property list uchar int vertex_indices
+    end_header
+    1e39 nan 0
+    1 0 0
+    0 1 0
+    3 0 1 2
+
+    """.utf8)
 }

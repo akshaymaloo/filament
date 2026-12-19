@@ -34,7 +34,7 @@ public enum OBJParser {
                       let z = Float(tokens[3]) else {
                     throw FilamentError.malformedMesh("OBJ 'v' line missing numeric components: \(line)")
                 }
-                positions.append(SIMD3<Float>(x, y, z))
+                positions.append(SIMD3<Float>(x, y, z).finiteOrZero)
             case "f":
                 let faceTokens = tokens.dropFirst()
                 guard faceTokens.count >= 3 else {

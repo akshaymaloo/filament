@@ -127,4 +127,30 @@ final class HostileInputTests: XCTestCase {
         XCTAssertEqual(doc.plates.first?.mesh.triangleCount, 1)
         XCTAssertNotNil(doc.plates.first?.thumbnail)
     }
+
+    private func assertFinite(_ mesh: TriangleMesh, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertFalse(mesh.positions.isEmpty, file: file, line: line)
+        for p in mesh.positions {
+            XCTAssertTrue(p.x.isFinite && p.y.isFinite && p.z.isFinite, "\(p)", file: file, line: line)
+        }
+    }
+
+    func testNonFiniteTransformFallsBackToIdentity() throws {
+        XCTAssertEqual(Matrix4.parse("1e39 0 0 0 1 0 0 0 1 0 0 0").apply(to: SIMD3(1, 2, 3)), SIMD3(1, 2, 3))
+        XCTAssertEqual(Matrix4.parse("nan 0 0 0 1 0 0 0 1 0 0 0").apply(to: SIMD3(1, 2, 3)), SIMD3(1, 2, 3))
+        XCTAssertEqual(Matrix4.parse("1 0 0 0 1 0 0 0 1 inf 0 0").apply(to: SIMD3(1, 2, 3)), SIMD3(1, 2, 3))
+        let plate = try onlyPlate(HostileFixtures.itemWithTransform("1e39 0 0 0 1 0 0 0 1 0 0 0"))
+        XCTAssertEqual(plate.mesh.boundingBox?.max, SIMD3(1, 1, 0))
+    }
+
+    func testOverflowingComposedTransformStaysFinite() throws {
+        assertFinite(try onlyPlate(HostileFixtures.overflowingComposedTransform()).mesh)
+    }
+
+    func testNonFiniteMeshCoordinatesAreZeroed() throws {
+        assertFinite(try STLParser.parse(data: HostileFixtures.nonFiniteASCIISTL))
+        assertFinite(try STLParser.parse(data: HostileFixtures.nonFiniteBinarySTL))
+        assertFinite(try OBJParser.parse(data: HostileFixtures.nonFiniteOBJ))
+        assertFinite(try PLYParser.parse(data: HostileFixtures.nonFinitePLY))
+    }
 }
