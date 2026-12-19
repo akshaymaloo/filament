@@ -190,4 +190,47 @@ final class HostileInputTests: XCTestCase {
             }
         }
     }
+
+    func testTextMeshSizeLimit() throws {
+        let loader = ModelLoader(options: ThreeMFLoader.Options(maxTextMeshBytes: 100))
+        let text: [(ModelFormat, Data)] = [
+            (.obj, FilamentFixtureFactory.objCube()),
+            (.stl, FilamentFixtureFactory.stlASCIICube()),
+            (.ply, FilamentFixtureFactory.plyASCIICube())
+        ]
+        for (format, data) in text {
+            XCTAssertThrowsError(try loader.load(data: data, format: format, name: "x")) { error in
+                guard case FilamentError.inputTooLarge(let bytes, 100) = error, bytes == data.count else {
+                    return XCTFail("\(format): \(error)")
+                }
+            }
+        }
+        let binary = try loader.load(data: FilamentFixtureFactory.stlBinaryCube(), format: .stl, name: "x")
+        XCTAssertEqual(binary.plates.first?.mesh.triangleCount, 12)
+    }
+
+    func testLargeTextMeshesPollCancellation() {
+        let vertexLines = String(repeating: "v 0 0 0\n", count: 70_000)
+        let cases: [(String, () throws -> TriangleMesh)] = [
+            ("obj", { try OBJParser.parse(data: Data(vertexLines.utf8), shouldCancel: { true }) }),
+            ("stl", { try STLParser.parse(data: Data(("solid x\nfacet\n" + String(repeating: "endloop ", count: 70_000)).utf8), shouldCancel: { true }) }),
+            ("ply", {
+                let header = "ply\nformat ascii 1.0\nelement vertex 70000\nproperty float x\nproperty float y\nproperty float z\nend_header\n"
+                return try PLYParser.parse(data: Data((header + String(repeating: "0 0 0\n", count: 70_000)).utf8), shouldCancel: { true })
+            })
+        ]
+        for (name, parse) in cases {
+            XCTAssertThrowsError(try parse()) { error in
+                guard case FilamentError.cancelled = error else { return XCTFail("\(name): \(error)") }
+            }
+        }
+    }
+
+    func testTokenizerHandlesSlicedData() throws {
+        var padded = Data("garbage".utf8)
+        padded.append(FilamentFixtureFactory.plyASCIICube())
+        let slice = padded.dropFirst(7)
+        XCTAssertEqual(try PLYParser.parse(data: slice).triangleCount, 12)
+        XCTAssertEqual(try OBJParser.parse(data: FilamentFixtureFactory.objCube().dropFirst(0)).triangleCount, 12)
+    }
 }

@@ -75,11 +75,11 @@ public struct ModelLoader {
     private func parseMesh(data: Data, format: ModelFormat) throws -> TriangleMesh {
         switch format {
         case .stl:
-            return try STLParser.parse(data: data, maxTriangles: options.maxTriangles, shouldCancel: options.shouldCancel)
+            return try STLParser.parse(data: data, maxTriangles: options.maxTriangles, shouldCancel: options.shouldCancel, maxTextBytes: options.maxTextMeshBytes)
         case .obj:
-            return try OBJParser.parse(data: data, maxTriangles: options.maxTriangles, shouldCancel: options.shouldCancel)
+            return try OBJParser.parse(data: data, maxTriangles: options.maxTriangles, shouldCancel: options.shouldCancel, maxTextBytes: options.maxTextMeshBytes)
         case .ply:
-            return try PLYParser.parse(data: data, maxTriangles: options.maxTriangles, shouldCancel: options.shouldCancel)
+            return try PLYParser.parse(data: data, maxTriangles: options.maxTriangles, shouldCancel: options.shouldCancel, maxTextBytes: options.maxTextMeshBytes)
         case .threeMF:
             // Unreachable: callers only route here for the mesh-only formats.
             return TriangleMesh()

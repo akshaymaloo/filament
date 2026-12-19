@@ -49,7 +49,7 @@ public struct LoadFailureMessage: Equatable {
                 detail: "This model is too large to \(context.verb) (\(PrintStatsFormatting.triangleCount(triangles))).",
                 suggestsOpeningInApp: context == .preview
             )
-        case .entryTooLarge, .archiveTooLarge:
+        case .entryTooLarge, .archiveTooLarge, .inputTooLarge:
             // The app enforces the same archive limits as the extension, so
             // opening it there wouldn't help.
             self.init(title: title, detail: tooLarge)

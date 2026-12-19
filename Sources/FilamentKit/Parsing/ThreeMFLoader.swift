@@ -28,6 +28,9 @@ public struct ThreeMFLoader {
         /// `Metadata/project_settings.config`, `Metadata/plate_N.json`),
         /// which previously had no size limit at all.
         public var maxMetadataBytes: Int
+        /// Cap on the size of a text mesh file (ASCII STL, OBJ, ASCII PLY),
+        /// checked before tokenizing. `nil` means unlimited. Not used for 3MF.
+        public var maxTextMeshBytes: Int?
 
         public init(
             parseMesh: Bool = true,
@@ -37,7 +40,8 @@ public struct ThreeMFLoader {
             maxTriangles: Int? = nil,
             shouldCancel: (() -> Bool)? = nil,
             maxTotalUncompressedBytes: Int = 1024 * 1024 * 1024,
-            maxMetadataBytes: Int = 64 * 1024 * 1024
+            maxMetadataBytes: Int = 64 * 1024 * 1024,
+            maxTextMeshBytes: Int? = nil
         ) {
             self.parseMesh = parseMesh
             self.parsePlates = parsePlates
@@ -47,6 +51,7 @@ public struct ThreeMFLoader {
             self.shouldCancel = shouldCancel
             self.maxTotalUncompressedBytes = maxTotalUncompressedBytes
             self.maxMetadataBytes = maxMetadataBytes
+            self.maxTextMeshBytes = maxTextMeshBytes
         }
 
         public static var `default`: Options { Options() }
