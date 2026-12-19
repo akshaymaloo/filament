@@ -116,7 +116,7 @@ enum MeshResolver {
                     let paintState = i < paintStates.count ? paintStates[i] : 0
                     return Self.paletteIndex(forExtruder: paintState >= 1 ? paintState : extruder)
                 }
-                combined.append(TriangleMesh(positions: transformed, indices: mesh.indices, triangleColorIndices: colorIndices))
+                try combined.append(TriangleMesh(positions: transformed, indices: mesh.indices, triangleColorIndices: colorIndices))
             case .components(let components):
                 context.visiting.insert(key)
                 stack.append(Frame(key: key, partPath: partPath, transform: transform, extruder: extruder,

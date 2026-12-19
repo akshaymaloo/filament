@@ -116,4 +116,43 @@ public enum HostileFixtures {
         }
         return package(model: modelXML(resources: resources, build: "<item objectid=\"\(max(2, length))\"/>"))
     }
+
+    // MARK: - Amplification
+
+    /// A strip of `triangles` disjoint triangles as one mesh object.
+    static func stripObject(id: Int, triangles: Int) -> String {
+        var vertices = "", tris = ""
+        for i in 0..<triangles {
+            vertices += "<vertex x=\"\(i)\" y=\"0\" z=\"0\"/><vertex x=\"\(i)\" y=\"1\" z=\"0\"/><vertex x=\"\(i)\" y=\"0\" z=\"1\"/>"
+            tris += "<triangle v1=\"\(3 * i)\" v2=\"\(3 * i + 1)\" v3=\"\(3 * i + 2)\"/>"
+        }
+        return "<object id=\"\(id)\" type=\"model\"><mesh><vertices>\(vertices)</vertices><triangles>\(tris)</triangles></mesh></object>"
+    }
+
+    /// One `triangles`-triangle object listed `instances` times on each of
+    /// `plates` plates in `model_settings.config`.
+    public static func plateAmplification(triangles: Int, instances: Int, plates: Int = 1) -> Data {
+        let model = modelXML(resources: stripObject(id: 1, triangles: triangles), build: "<item objectid=\"1\"/>")
+        let instance = "<model_instance><metadata key=\"object_id\" value=\"1\"/></model_instance>"
+        let repeated = String(repeating: instance, count: instances)
+        var settings = "<config>"
+        for plate in 1...plates {
+            settings += "<plate><metadata key=\"plater_id\" value=\"\(plate)\"/>\(repeated)</plate>"
+        }
+        settings += "</config>"
+        return package(model: model, modelSettings: settings)
+    }
+
+    /// An object with `vertices` vertices but one triangle, instanced
+    /// `instances` times through components.
+    public static func vertexAmplification(vertices: Int, instances: Int) -> Data {
+        let leaf = "<object id=\"1\" type=\"model\"><mesh><vertices>"
+            + String(repeating: "<vertex x=\"0\" y=\"0\" z=\"0\"/>", count: max(3, vertices - 2))
+            + "<vertex x=\"1\" y=\"0\" z=\"0\"/><vertex x=\"0\" y=\"1\" z=\"0\"/>"
+            + "</vertices><triangles><triangle v1=\"0\" v2=\"\(max(3, vertices - 2))\" v3=\"\(max(3, vertices - 2) + 1)\"/></triangles></mesh></object>"
+        let parent = "<object id=\"2\" type=\"model\"><components>"
+            + String(repeating: "<component objectid=\"1\"/>", count: instances)
+            + "</components></object>"
+        return package(model: modelXML(resources: leaf + parent, build: "<item objectid=\"2\"/>"))
+    }
 }

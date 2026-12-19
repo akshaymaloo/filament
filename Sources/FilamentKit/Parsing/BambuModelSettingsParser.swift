@@ -51,6 +51,7 @@ private final class ModelSettingsXMLParser: NSObject, XMLParserDelegate {
     private var platerId: Int?
     private var platerName: String = ""
     private var objectIds: [Int] = []
+    private var seenObjectIds = Set<Int>()
 
     // Top-level `<object id="N">` blocks (siblings of `<plate>`) carry
     // per-object metadata such as the base extruder.
@@ -66,6 +67,7 @@ private final class ModelSettingsXMLParser: NSObject, XMLParserDelegate {
             platerId = nil
             platerName = ""
             objectIds = []
+            seenObjectIds = []
         case "part":
             partDepth += 1
             if inObject, partDepth == 1, let idString = attributeDict["id"] {
@@ -82,7 +84,7 @@ private final class ModelSettingsXMLParser: NSObject, XMLParserDelegate {
             let value = attributeDict["value"] ?? ""
             if inPlate {
                 if inModelInstance {
-                    if key == "object_id", let id = Int(value) {
+                    if key == "object_id", let id = Int(value), seenObjectIds.insert(id).inserted {
                         objectIds.append(id)
                     }
                 } else {

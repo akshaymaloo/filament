@@ -66,4 +66,55 @@ final class HostileInputTests: XCTestCase {
             guard case FilamentError.malformedXML = error else { return XCTFail("\(error)") }
         }
     }
+
+    // MARK: - Amplification
+
+    func testRepeatedPlateInstancesAreCountedOnce() throws {
+        let doc = try ThreeMFLoader().load(data: HostileFixtures.plateAmplification(triangles: 10, instances: 5_000))
+        XCTAssertEqual(doc.plates.first?.mesh.triangleCount, 10)
+    }
+
+    func testPlateAssemblyIsChargedAgainstTriangleBudget() {
+        // Each plate on its own is under budget; together they aren't.
+        let data = HostileFixtures.plateAmplification(triangles: 100, instances: 1, plates: 20)
+        let loader = ThreeMFLoader(options: ThreeMFLoader.Options(maxTriangles: 1_000))
+        XCTAssertThrowsError(try loader.load(data: data)) { error in
+            guard case FilamentError.meshTooLarge = error else { return XCTFail("\(error)") }
+        }
+    }
+
+    func testPlateAssemblyPollsCancellation() {
+        let data = HostileFixtures.plateAmplification(triangles: 1, instances: 1, plates: 1_500)
+        var polls = 0
+        let options = ThreeMFLoader.Options(shouldCancel: {
+            polls += 1
+            return polls > 2
+        })
+        XCTAssertThrowsError(try ThreeMFLoader(options: options).load(data: data)) { error in
+            guard case FilamentError.cancelled = error else { return XCTFail("\(error)") }
+        }
+    }
+
+    func testUnreferencedVerticesAreNotCopiedPerInstance() throws {
+        let doc = try ThreeMFLoader().load(data: HostileFixtures.vertexAmplification(vertices: 20_000, instances: 2_000))
+        let mesh = try XCTUnwrap(doc.plates.first?.mesh)
+        XCTAssertEqual(mesh.triangleCount, 2_000)
+        XCTAssertEqual(mesh.positions.count, 6_000)
+    }
+
+    func testCompactionKeepsGeometry() {
+        let mesh = TriangleMesh(positions: [SIMD3(9, 9, 9), SIMD3(0, 0, 0), SIMD3(1, 0, 0), SIMD3(0, 1, 0)], indices: [3, 1, 2])
+        let compacted = ModelXMLParser.compacted(mesh)
+        XCTAssertEqual(compacted.positions, [SIMD3(0, 1, 0), SIMD3(0, 0, 0), SIMD3(1, 0, 0)])
+        XCTAssertEqual(compacted.indices, [0, 1, 2])
+    }
+
+    func testAppendPadsAndConcatenatesColors() throws {
+        var mesh = TriangleMesh(positions: [.zero, .zero, .zero], indices: [0, 1, 2])
+        try mesh.append(TriangleMesh(positions: [.zero, .zero, .zero], indices: [0, 1, 2], triangleColorIndices: [4]))
+        XCTAssertEqual(mesh.triangleColorIndices, [0, 4])
+        try mesh.append(TriangleMesh(positions: [.zero, .zero, .zero], indices: [0, 1, 2]))
+        XCTAssertEqual(mesh.triangleColorIndices, [0, 4, 0])
+        XCTAssertEqual(mesh.indices, [0, 1, 2, 3, 4, 5, 6, 7, 8])
+    }
 }

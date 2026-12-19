@@ -185,7 +185,7 @@ public struct ThreeMFLoader {
     private func buildImplicitPlate(resolvedItems: [(objectId: Int, mesh: TriangleMesh)], zip: ZipArchive, packageThumbnail: Data?, palette: [String]) throws -> BuildPlate {
         var mesh = TriangleMesh()
         for item in resolvedItems {
-            mesh.append(item.mesh)
+            try mesh.append(item.mesh)
         }
         mesh = Self.finalizeMesh(mesh, hasPalette: !palette.isEmpty)
         let thumbnail = try zip.dataCaseInsensitive(for: "Metadata/plate_1.png", sizeLimit: options.maxThumbnailBytes) ?? packageThumbnail
@@ -206,21 +206,28 @@ public struct ThreeMFLoader {
     ) throws -> [BuildPlate] {
         var meshByObjectId: [Int: TriangleMesh] = [:]
         for item in resolvedItems {
-            if var existing = meshByObjectId[item.objectId] {
-                existing.append(item.mesh)
-                meshByObjectId[item.objectId] = existing
-            } else {
-                meshByObjectId[item.objectId] = item.mesh
-            }
+            try meshByObjectId[item.objectId, default: TriangleMesh()].append(item.mesh)
         }
 
+        // Plates copy resolved geometry, so a config listing one object on
+        // many plates could multiply it past every resolution budget.
+        let triangleLimit = options.maxTriangles ?? MeshResolver.absoluteTriangleCeiling
+        var plateTriangles = 0
+        var pollCounter = 0
         var plates: [BuildPlate] = []
         for assignment in assignments {
             var mesh = TriangleMesh()
             for objectId in assignment.objectIds {
-                if let objMesh = meshByObjectId[objectId] {
-                    mesh.append(objMesh)
+                pollCounter += 1
+                if pollCounter & 0xFF == 0, let shouldCancel = options.shouldCancel, shouldCancel() {
+                    throw FilamentError.cancelled
                 }
+                guard let objMesh = meshByObjectId[objectId] else { continue }
+                plateTriangles += objMesh.triangleCount
+                guard plateTriangles <= triangleLimit else {
+                    throw FilamentError.meshTooLarge(triangles: plateTriangles, limit: triangleLimit)
+                }
+                try mesh.append(objMesh)
             }
             mesh = Self.finalizeMesh(mesh, hasPalette: !palette.isEmpty)
 
