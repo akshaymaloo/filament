@@ -350,4 +350,56 @@ final class ZipArchiveTests: XCTestCase {
         XCTAssertEqual(zip.entryPaths, ["file.txt"])
         XCTAssertEqual(try zip.data(for: "file.txt"), Data("zip64 content".utf8))
     }
+
+    // MARK: - ZIP64 values near Int.max must throw, not trap
+
+    private func assertCorrupt(_ body: @autoclosure () throws -> Any?, _ fragment: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertThrowsError(try body(), file: file, line: line) { error in
+            guard case FilamentError.corruptArchive(let message) = error else {
+                return XCTFail("Expected corruptArchive, got \(error)", file: file, line: line)
+            }
+            XCTAssertTrue(message.contains(fragment), "\(message)", file: file, line: line)
+        }
+    }
+
+    func testZip64HugeCompressedSizeThrows() throws {
+        let zip = try ZipArchive(data: FilamentFixtureFactory.zip64ExtraFieldEntry(.compressedSize))
+        assertCorrupt(try zip.data(for: FilamentFixtureFactory.craftedEntryPath), "slice out of bounds")
+    }
+
+    func testZip64HugeUncompressedStoreSizeThrows() throws {
+        let zip = try ZipArchive(data: FilamentFixtureFactory.zip64ExtraFieldEntry(.uncompressedSize))
+        assertCorrupt(try zip.data(for: FilamentFixtureFactory.craftedEntryPath), "slice out of bounds")
+    }
+
+    func testZip64HugeLocalHeaderOffsetThrows() throws {
+        let zip = try ZipArchive(data: FilamentFixtureFactory.zip64ExtraFieldEntry(.localHeaderOffset))
+        assertCorrupt(try zip.data(for: FilamentFixtureFactory.craftedEntryPath), "local header offset out of range")
+    }
+
+    func testRepeatedHugeDeclaredSizesDoNotOverflowBudget() throws {
+        let zip = try ZipArchive(data: FilamentFixtureFactory.zip64ExtraFieldEntry(.uncompressedSize, value: UInt64(Int.max)))
+        for _ in 0..<2 {
+            XCTAssertThrowsError(try zip.data(for: FilamentFixtureFactory.craftedEntryPath))
+        }
+    }
+
+    func testZip64EOCDFieldsBeyondIntMaxThrow() {
+        let huge: UInt64 = 1 << 63
+        assertCorrupt(try ZipArchive(data: FilamentFixtureFactory.zip64EOCDArchive(entryCount: huge)), "zip64 EOCD field exceeds addressable size")
+        assertCorrupt(try ZipArchive(data: FilamentFixtureFactory.zip64EOCDArchive(directorySize: huge)), "zip64 EOCD field exceeds addressable size")
+        assertCorrupt(try ZipArchive(data: FilamentFixtureFactory.zip64EOCDArchive(directoryOffset: huge)), "zip64 EOCD field exceeds addressable size")
+        assertCorrupt(try ZipArchive(data: FilamentFixtureFactory.zip64EOCDArchive(zip64RecordOffset: huge)), "invalid zip64 EOCD offset")
+    }
+
+    func testZip64EOCDHugeDirectorySizeIsClampedToFile() throws {
+        let data = FilamentFixtureFactory.zip64EOCDArchive(directorySize: UInt64(Int.max))
+        let zip = try ZipArchive(data: data)
+        XCTAssertEqual(try zip.data(for: FilamentFixtureFactory.craftedEntryPath), FilamentFixtureFactory.craftedEntryContent)
+    }
+
+    func testZip64EOCDHugeEntryCountThrowsWithoutReservingIt() {
+        let data = FilamentFixtureFactory.zip64EOCDArchive(entryCount: UInt64(Int.max))
+        assertCorrupt(try ZipArchive(data: data), "bad central directory signature")
+    }
 }

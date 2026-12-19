@@ -56,12 +56,13 @@ struct ByteReader {
         guard length >= 0 else {
             throw FilamentError.corruptArchive("negative length at offset \(offset)")
         }
-        let start = base + offset
-        let end = start + length
-        guard start >= data.startIndex, end <= data.endIndex, start <= end else {
+        let (start, overflow) = base.addingReportingOverflow(offset)
+        // `length` may come straight from a ZIP64 field (up to Int.max), so
+        // compare against the remaining bytes instead of computing `start + length`.
+        guard !overflow, start >= data.startIndex, start <= data.endIndex, length <= data.endIndex - start else {
             throw FilamentError.corruptArchive("slice out of bounds at offset \(offset) length \(length)")
         }
-        return data.subdata(in: start..<end)
+        return data.subdata(in: start..<(start + length))
     }
 
     /// Total number of bytes available from `base` onward.

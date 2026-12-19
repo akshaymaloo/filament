@@ -19,10 +19,11 @@ final class ExtractionBudget {
     /// Charges `bytes` against the budget *before* the caller allocates them,
     /// throwing if the running total would exceed `limit`.
     func charge(_ bytes: Int, path: String) throws {
-        extracted += bytes
-        guard extracted <= limit else {
+        let (total, overflow) = extracted.addingReportingOverflow(bytes)
+        guard !overflow, total <= limit else {
             throw FilamentError.archiveTooLarge(limit: limit)
         }
+        extracted = total
     }
 }
 
@@ -86,8 +87,7 @@ public struct ZipArchive {
             let locatorOffset = eocd - 20
             let locatorReader = ByteReader(data, offset: locatorOffset)
             if let sig = try? locatorReader.u32(0), sig == Self.zip64LocatorSignature {
-                let zip64EocdOffset = Int(try locatorReader.u64(8))
-                guard zip64EocdOffset >= 0, zip64EocdOffset < data.count else {
+                guard let zip64EocdOffset = Int(exactly: try locatorReader.u64(8)), zip64EocdOffset < data.count else {
                     throw FilamentError.corruptArchive("invalid zip64 EOCD offset")
                 }
                 let zip64Reader = ByteReader(data, offset: zip64EocdOffset)
@@ -95,9 +95,14 @@ public struct ZipArchive {
                 guard zip64Sig == Self.zip64EocdSignature else {
                     throw FilamentError.corruptArchive("expected zip64 EOCD signature")
                 }
-                centralDirCount = Int(try zip64Reader.u64(32))
-                centralDirSize = Int(try zip64Reader.u64(40))
-                centralDirOffset = Int(try zip64Reader.u64(48))
+                guard let count = Int(exactly: try zip64Reader.u64(32)),
+                      let size = Int(exactly: try zip64Reader.u64(40)),
+                      let offset = Int(exactly: try zip64Reader.u64(48)) else {
+                    throw FilamentError.corruptArchive("zip64 EOCD field exceeds addressable size")
+                }
+                centralDirCount = count
+                centralDirSize = size
+                centralDirOffset = offset
             }
         }
 
@@ -107,13 +112,14 @@ public struct ZipArchive {
 
         var byPath: [String: CentralEntry] = [:]
         var order: [String] = []
-        order.reserveCapacity(centralDirCount)
+        let availableDirBytes = data.count - centralDirOffset
+        order.reserveCapacity(min(centralDirCount, availableDirBytes / 46))
 
         var cursor = centralDirOffset
         var remaining = centralDirCount
         // Defensively bound iteration by the declared central directory size too,
         // in case the entry count is corrupt.
-        let cdEnd = min(data.count, centralDirOffset + max(centralDirSize, 0))
+        let cdEnd = centralDirOffset + min(max(centralDirSize, 0), availableDirBytes)
         while remaining > 0 {
             guard cursor + 46 <= data.count else {
                 throw FilamentError.corruptArchive("truncated central directory record")
@@ -298,7 +304,7 @@ public struct ZipArchive {
         // budget before allocating any output buffer for it.
         try budget.charge(entry.uncompressedSize, path: entry.path)
 
-        guard entry.localHeaderOffset >= 0, entry.localHeaderOffset + 30 <= data.count else {
+        guard entry.localHeaderOffset >= 0, entry.localHeaderOffset <= data.count - 30 else {
             throw FilamentError.corruptArchive("local header offset out of range for \(entry.path)")
         }
         let localReader = ByteReader(data, offset: entry.localHeaderOffset)

@@ -640,6 +640,45 @@ run("component fan-out bomb is bounded") {
     check("fan-out 3x3 cubes: 108 triangles", small?.plates.first?.mesh.triangleCount == 108)
 }
 
+// MARK: - ZIP64 fields near Int.max throw corruptArchive instead of trapping
+
+func throwsCorruptArchive(containing fragment: String, _ body: () throws -> Any?) -> Bool {
+    do {
+        _ = try body()
+        return false
+    } catch FilamentError.corruptArchive(let message) {
+        return message.contains(fragment)
+    } catch {
+        return false
+    }
+}
+
+run("ZIP64 extra field values near Int.max are rejected") {
+    let path = FilamentFixtureFactory.craftedEntryPath
+    let cases: [(FilamentFixtureFactory.Zip64Field, String)] = [
+        (.compressedSize, "slice out of bounds"),
+        (.uncompressedSize, "slice out of bounds"),
+        (.localHeaderOffset, "local header offset out of range"),
+    ]
+    for (field, fragment) in cases {
+        let zip = try ZipArchive(data: FilamentFixtureFactory.zip64ExtraFieldEntry(field))
+        check("zip64 extra \(field): corruptArchive(\(fragment))", throwsCorruptArchive(containing: fragment) { try zip.data(for: path) })
+    }
+}
+
+run("ZIP64 EOCD values beyond Int.max are rejected") {
+    let huge: UInt64 = 1 << 63
+    let field = "zip64 EOCD field exceeds addressable size"
+    check("zip64 EOCD entry count 2^63", throwsCorruptArchive(containing: field) { try ZipArchive(data: FilamentFixtureFactory.zip64EOCDArchive(entryCount: huge)) })
+    check("zip64 EOCD directory size 2^63", throwsCorruptArchive(containing: field) { try ZipArchive(data: FilamentFixtureFactory.zip64EOCDArchive(directorySize: huge)) })
+    check("zip64 EOCD directory offset 2^63", throwsCorruptArchive(containing: field) { try ZipArchive(data: FilamentFixtureFactory.zip64EOCDArchive(directoryOffset: huge)) })
+    check("zip64 locator record offset 2^63", throwsCorruptArchive(containing: "invalid zip64 EOCD offset") { try ZipArchive(data: FilamentFixtureFactory.zip64EOCDArchive(zip64RecordOffset: huge)) })
+    check("zip64 EOCD entry count Int.max", throwsCorruptArchive(containing: "bad central directory signature") { try ZipArchive(data: FilamentFixtureFactory.zip64EOCDArchive(entryCount: UInt64(Int.max))) })
+    let clamped = try ZipArchive(data: FilamentFixtureFactory.zip64EOCDArchive(directorySize: UInt64(Int.max)))
+    let clampedEntry = try clamped.data(for: FilamentFixtureFactory.craftedEntryPath)
+    check("zip64 EOCD directory size Int.max: clamped, entry still reads", clampedEntry == FilamentFixtureFactory.craftedEntryContent)
+}
+
 print("========================================")
 print("\(checkCount - failureCount)/\(checkCount) checks passed")
 if failureCount > 0 {
