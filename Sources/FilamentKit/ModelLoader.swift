@@ -105,7 +105,7 @@ public struct ModelLoader {
         // multiple of 50) could otherwise claim an extensionless OBJ text file.
         // ASCII STL never has lines starting with "v " or "f ".
         if let text = String(data: data, encoding: .utf8) {
-            let hasVertexLine = text.split(separator: "\n").contains { line in
+            let hasVertexLine = text.split(whereSeparator: \.isNewline).contains { line in
                 let trimmed = line.trimmingCharacters(in: .whitespaces)
                 return trimmed.hasPrefix("v ") || trimmed.hasPrefix("f ")
             }

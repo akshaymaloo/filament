@@ -13,7 +13,8 @@ public enum OBJParser {
         var triangleCount = 0
         var linePollCounter = 0
 
-        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: true) {
+        // `isNewline` also matches "\r\n", which Swift treats as one Character.
+        for rawLine in text.split(whereSeparator: \.isNewline) {
             linePollCounter += 1
             if linePollCounter & 0xFFFF == 0, let shouldCancel, shouldCancel() {
                 throw FilamentError.cancelled

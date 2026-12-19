@@ -166,4 +166,28 @@ final class HostileInputTests: XCTestCase {
             guard case FilamentError.malformedMesh = error else { return XCTFail("\(error)") }
         }
     }
+
+    func testCRLFTextFormatsLoadByExtensionAndBySniffing() throws {
+        let objWithoutComment = Data(String(decoding: FilamentFixtureFactory.objCube(), as: UTF8.self)
+            .replacingOccurrences(of: "# cube\n", with: "").utf8)
+        let cases: [(name: String, ext: String, data: Data)] = [
+            ("obj", "obj", HostileFixtures.crlf(FilamentFixtureFactory.objCube())),
+            ("obj-nocomment", "obj", HostileFixtures.crlf(objWithoutComment)),
+            ("ply-ascii", "ply", HostileFixtures.crlf(FilamentFixtureFactory.plyASCIICube())),
+            ("ply-binary", "ply", HostileFixtures.crlf(FilamentFixtureFactory.plyBinaryLECube(), headerOnly: true)),
+            ("ply-binary-be", "ply", HostileFixtures.crlf(FilamentFixtureFactory.plyBinaryBECube(), headerOnly: true)),
+            ("stl-ascii", "stl", HostileFixtures.crlf(FilamentFixtureFactory.stlASCIICube()))
+        ]
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for item in cases {
+            for url in [dir.appendingPathComponent("\(item.name).\(item.ext)"), dir.appendingPathComponent(item.name)] {
+                try item.data.write(to: url)
+                let mesh = try XCTUnwrap(ModelLoader().load(url: url).plates.first?.mesh, url.lastPathComponent)
+                XCTAssertEqual(mesh.triangleCount, 12, url.lastPathComponent)
+                XCTAssertEqual(mesh.boundingBox?.max, SIMD3(20, 20, 20), url.lastPathComponent)
+            }
+        }
+    }
 }

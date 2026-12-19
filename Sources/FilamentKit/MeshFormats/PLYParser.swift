@@ -77,7 +77,8 @@ public enum PLYParser {
         var format: Format? = nil
         var elements: [Element] = []
 
-        let lines = headerText.split(whereSeparator: { $0 == "\n" || $0 == "\r" })
+        // `isNewline` also matches "\r\n", which Swift treats as one Character.
+        let lines = headerText.split(whereSeparator: \.isNewline)
         for (lineIndex, rawLine) in lines.enumerated() {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if lineIndex == 0 {

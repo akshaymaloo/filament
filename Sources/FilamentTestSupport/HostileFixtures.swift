@@ -234,4 +234,21 @@ public enum HostileFixtures {
     public static var plyCountsExceedBody: Data {
         Data("ply\nformat binary_little_endian 1.0\nelement junk 40000000\nproperty uchar a\nend_header\n\u{1}\u{2}".utf8)
     }
+
+    /// Converts LF line endings to CRLF up to and including the `end_header`
+    /// line when `headerOnly` is set (binary PLY bodies must stay intact).
+    public static func crlf(_ data: Data, headerOnly: Bool = false) -> Data {
+        var bytes = [UInt8](data)
+        var tail: [UInt8] = []
+        if headerOnly, let range = data.range(of: Data("end_header\n".utf8)) {
+            tail = Array(bytes[range.upperBound...])
+            bytes = Array(bytes[..<range.upperBound])
+        }
+        var out: [UInt8] = []
+        for byte in bytes {
+            if byte == 0x0A { out.append(0x0D) }
+            out.append(byte)
+        }
+        return Data(out + tail)
+    }
 }
