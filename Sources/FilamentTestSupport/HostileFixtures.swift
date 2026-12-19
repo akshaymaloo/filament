@@ -1,0 +1,107 @@
+import Foundation
+
+/// Small adversarial inputs (crafted metadata, amplification, non-finite
+/// values, odd line endings) used by the robustness tests and
+/// `filament-validate`.
+public enum HostileFixtures {
+    static let relsXML = """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/3D/3dmodel.model"/>
+    </Relationships>
+    """
+
+    static let triangleObject = """
+    <mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices>\
+    <triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh>
+    """
+
+    static func modelXML(resources: String, build: String, extraNamespaces: String = "") -> String {
+        """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" \
+        xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06"\(extraNamespaces)>
+        <resources>\(resources)</resources>
+        <build>\(build)</build>
+        </model>
+        """
+    }
+
+    /// Packs a root model part plus optional `model_settings.config`, a
+    /// three-colour `project_settings.config` palette, and extra entries.
+    public static func package(model: String, modelSettings: String? = nil, palette: Bool = false, extraEntries: [(String, Data)] = []) -> Data {
+        var writer = ZipWriter()
+        writer.addEntry(path: "_rels/.rels", data: Data(relsXML.utf8), method: .deflate)
+        writer.addEntry(path: "3D/3dmodel.model", data: Data(model.utf8), method: .deflate)
+        if let modelSettings {
+            writer.addEntry(path: "Metadata/model_settings.config", data: Data(modelSettings.utf8), method: .deflate)
+        }
+        if palette {
+            let project = ##"{"filament_colour":["#FF0000","#00FF00","#0000FF"]}"##
+            writer.addEntry(path: "Metadata/project_settings.config", data: Data(project.utf8), method: .deflate)
+        }
+        for (path, data) in extraEntries {
+            writer.addEntry(path: path, data: data, method: .deflate)
+        }
+        return writer.finalize()
+    }
+
+    // MARK: - Extruder metadata
+
+    /// One triangle object whose base extruder is `extruder` (as text, so
+    /// out-of-range and overflowing values can be expressed).
+    public static func objectWithExtruder(_ extruder: String) -> Data {
+        let model = modelXML(resources: "<object id=\"1\" type=\"model\">\(triangleObject)</object>", build: "<item objectid=\"1\"/>")
+        let settings = """
+        <config><object id="1"><metadata key="extruder" value="\(extruder)"/></object></config>
+        """
+        return package(model: model, modelSettings: settings, palette: true)
+    }
+
+    /// Bambu-style layout: root object 2 is a component pointing into an
+    /// external part whose object id is 1. `model_settings.config` gives
+    /// object 2 extruder `objectExtruder` and, when `partExtruder` is set,
+    /// its part 1 that extruder. A decoy top-level object 1 with extruder 2
+    /// must not be applied to the external leaf.
+    public static func componentObjectWithExtruders(objectExtruder: Int, partExtruder: Int?) -> Data {
+        let root = modelXML(
+            resources: "<object id=\"2\" type=\"model\"><components><component p:path=\"/3D/Objects/object_1.model\" objectid=\"1\"/></components></object>",
+            build: "<item objectid=\"2\"/>"
+        )
+        let part = modelXML(resources: "<object id=\"1\" type=\"model\">\(triangleObject)</object>", build: "")
+        let partBlock = partExtruder.map {
+            "<part id=\"1\" subtype=\"normal_part\"><metadata key=\"extruder\" value=\"\($0)\"/></part>"
+        } ?? ""
+        let settings = """
+        <config>
+          <object id="2"><metadata key="extruder" value="\(objectExtruder)"/>\(partBlock)</object>
+          <object id="1"><metadata key="extruder" value="2"/></object>
+          <plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="2"/></model_instance></plate>
+        </config>
+        """
+        return package(model: root, modelSettings: settings, palette: true, extraEntries: [
+            ("3D/Objects/object_1.model", Data(part.utf8))
+        ])
+    }
+
+    /// A mesh object whose `<part>` entry (listed after the object's own
+    /// extruder) names a different extruder; the part must not override
+    /// the object's base extruder.
+    public static func meshObjectWithPartMetadata() -> Data {
+        let model = modelXML(resources: "<object id=\"1\" type=\"model\">\(triangleObject)</object>", build: "<item objectid=\"1\"/>")
+        let settings = """
+        <config><object id="1"><metadata key="extruder" value="3"/>\
+        <part id="7" subtype="normal_part"><metadata key="extruder" value="2"/></part></object></config>
+        """
+        return package(model: model, modelSettings: settings, palette: true)
+    }
+
+    // MARK: - Plates
+
+    /// Three plates that all claim `plater_id` 1.
+    public static func duplicatePlateIds() -> Data {
+        let model = modelXML(resources: "<object id=\"1\" type=\"model\">\(triangleObject)</object>", build: "<item objectid=\"1\"/>")
+        let plate = "<plate><metadata key=\"plater_id\" value=\"1\"/><model_instance><metadata key=\"object_id\" value=\"1\"/></model_instance></plate>"
+        return package(model: model, modelSettings: "<config>\(plate)\(plate)\(plate)</config>")
+    }
+}

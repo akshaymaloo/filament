@@ -77,10 +77,12 @@ public struct ThreeMFLoader {
 
         var plateAssignments: [BambuPlateAssignment] = []
         var objectExtruder: [Int: Int] = [:]
+        var partExtruder: [Int: [Int: Int]] = [:]
         if options.parsePlates, let settingsData = try zip.dataCaseInsensitive(for: "Metadata/model_settings.config", sizeLimit: options.maxMetadataBytes) {
             if let parsed = try? BambuModelSettingsParser.parse(data: settingsData) {
                 plateAssignments = parsed.plates
                 objectExtruder = parsed.objectExtruder
+                partExtruder = parsed.partExtruder
             }
         }
 
@@ -96,7 +98,7 @@ public struct ThreeMFLoader {
             partCache[partPath] = parsed.objects
             return parsed.objects
         }
-        let resolvedItems = try MeshResolver.resolveBuildItems(buildItems: model.buildItems, provider: provider, objectExtruder: objectExtruder, maxTriangles: options.maxTriangles, shouldCancel: options.shouldCancel)
+        let resolvedItems = try MeshResolver.resolveBuildItems(buildItems: model.buildItems, provider: provider, objectExtruder: objectExtruder, partExtruder: partExtruder, maxTriangles: options.maxTriangles, shouldCancel: options.shouldCancel)
 
         let packageThumbnail = try loadPackageThumbnail(zip: zip)
 

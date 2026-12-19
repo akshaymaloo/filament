@@ -43,13 +43,16 @@ enum MeshResolver {
     /// composing component transforms and following cross-part component
     /// references. `accumulated` is the transform to apply to this object's
     /// own vertex data (already including everything above it, e.g. the
-    /// build item transform).
+    /// build item transform). `extruder` is the 1-based extruder inherited
+    /// from the build item's root object; `partExtruders` (non-empty only for
+    /// the root object) overrides it per direct component object id.
     static func resolveMesh(
         provider: PartProvider,
         partPath: String?,
         objectId: Int,
         accumulated: Matrix4,
-        objectExtruder: [Int: Int],
+        extruder: Int,
+        partExtruders: [Int: Int] = [:],
         context: inout ResolutionContext
     ) throws -> TriangleMesh {
         // A small file can describe an exponentially large mesh through a
@@ -94,13 +97,11 @@ enum MeshResolver {
             }
             let transformed = mesh.positions.map { accumulated.apply(to: $0) }
             // Per-triangle palette index: a painted triangle (paintState >= 1)
-            // uses its own decoded extruder; otherwise it falls back to this
-            // object's base extruder (default 1, i.e. palette index 0).
-            let baseExtruder = objectExtruder[objectId] ?? 1
+            // uses its own decoded extruder; otherwise it falls back to the
+            // inherited extruder (default 1, i.e. palette index 0).
             let colorIndices: [UInt8] = (0..<mesh.triangleCount).map { i in
                 let paintState = i < paintStates.count ? paintStates[i] : 0
-                let extruder = paintState >= 1 ? paintState : baseExtruder
-                return UInt8(max(0, min(extruder - 1, 254)))
+                return Self.paletteIndex(forExtruder: paintState >= 1 ? paintState : extruder)
             }
             return TriangleMesh(positions: transformed, indices: mesh.indices, triangleColorIndices: colorIndices)
         case .components(let components):
@@ -115,7 +116,7 @@ enum MeshResolver {
                     partPath: childPath,
                     objectId: component.objectId,
                     accumulated: childTransform,
-                    objectExtruder: objectExtruder,
+                    extruder: partExtruders[component.objectId] ?? extruder,
                     context: &context
                 )
                 combined.append(childMesh)
@@ -124,16 +125,26 @@ enum MeshResolver {
         }
     }
 
+    /// Maps a 1-based extruder to a palette index; anything outside 1...255
+    /// falls back to palette index 0.
+    static func paletteIndex(forExtruder extruder: Int) -> UInt8 {
+        (1...255).contains(extruder) ? UInt8(extruder - 1) : 0
+    }
+
     /// Resolves every top-level build item, returning `(rootObjectId, mesh)` pairs
     /// in build-item order. `rootObjectId` is the item's own `objectid`, which is
     /// what Bambu plate metadata (`model_instance/@object_id`) refers to. Build
     /// items always start resolution in the root model part. `objectExtruder`
-    /// maps object id -> 1-based base extruder, from `model_settings.config`
-    /// (default 1 when an object is absent from the map).
+    /// maps a build item's object id -> 1-based base extruder, and
+    /// `partExtruder` its per-part overrides, both from `model_settings.config`
+    /// (default 1 when an object is absent from the map). Those ids live in
+    /// the root part's id space, so they're applied to the build item's own
+    /// object and its direct components only, then inherited downward.
     static func resolveBuildItems(
         buildItems: [BuildItem],
         provider: PartProvider,
         objectExtruder: [Int: Int] = [:],
+        partExtruder: [Int: [Int: Int]] = [:],
         maxTriangles: Int? = nil,
         shouldCancel: (() -> Bool)? = nil
     ) throws -> [(objectId: Int, mesh: TriangleMesh)] {
@@ -152,7 +163,8 @@ enum MeshResolver {
                 partPath: nil,
                 objectId: item.objectId,
                 accumulated: item.transform,
-                objectExtruder: objectExtruder,
+                extruder: objectExtruder[item.objectId] ?? 1,
+                partExtruders: partExtruder[item.objectId] ?? [:],
                 context: &context
             )
             results.append((objectId: item.objectId, mesh: mesh))
