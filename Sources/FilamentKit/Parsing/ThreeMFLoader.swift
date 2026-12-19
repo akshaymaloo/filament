@@ -89,11 +89,17 @@ public struct ThreeMFLoader {
         // Production Extension packages keep object geometry in separate
         // model parts, referenced from `<component p:path="...">`. Lazily
         // parse and cache those external parts as the resolver requests them.
+        // Missing parts are cached too: a component graph can reference one
+        // up to `MeshResolver.maxComponentVisits` times.
+        let entries = EntryIndex(zip: zip)
         var partCache: [String: [Int: ObjectDefinition]] = [:]
         let provider: MeshResolver.PartProvider = { partPath in
             guard let partPath else { return model.objects } // root part
             if let cached = partCache[partPath] { return cached }
-            guard let partData = try zip.dataCaseInsensitive(for: partPath, sizeLimit: options.maxModelPartBytes) else { return [:] }
+            guard let partData = try entries.data(for: partPath, sizeLimit: options.maxModelPartBytes) else {
+                partCache[partPath] = [:]
+                return [:]
+            }
             let parsed = try ModelXMLParser.parse(data: partData, parseMesh: options.parseMesh, maxTriangles: options.maxTriangles, shouldCancel: options.shouldCancel)
             partCache[partPath] = parsed.objects
             return parsed.objects
@@ -116,7 +122,7 @@ public struct ThreeMFLoader {
             plates = try buildBambuPlates(
                 assignments: plateAssignments,
                 resolvedItems: resolvedItems,
-                zip: zip,
+                entries: entries,
                 projectColors: projectColors,
                 projectTypes: projectTypes,
                 palette: palette
@@ -154,6 +160,28 @@ public struct ThreeMFLoader {
     }
 
     // MARK: - Internals
+
+    /// Case-insensitive entry lookup with the lowercased path table built
+    /// once, for lookups repeated per plate or per external part.
+    struct EntryIndex {
+        let zip: ZipArchive
+        private let pathByLowercased: [String: String]
+
+        init(zip: ZipArchive) {
+            self.zip = zip
+            var index: [String: String] = [:]
+            for path in zip.entryPaths where index[path.lowercased()] == nil {
+                index[path.lowercased()] = path
+            }
+            pathByLowercased = index
+        }
+
+        func data(for path: String, sizeLimit: Int) throws -> Data? {
+            if let data = try zip.data(for: path, sizeLimit: sizeLimit) { return data }
+            guard let match = pathByLowercased[path.lowercased()] else { return nil }
+            return try zip.data(for: match, sizeLimit: sizeLimit)
+        }
+    }
 
     private func resolveModelPartPath(in zip: ZipArchive) throws -> String {
         if let relsData = try zip.data(for: "_rels/.rels", sizeLimit: options.maxMetadataBytes),
@@ -199,7 +227,7 @@ public struct ThreeMFLoader {
     private func buildBambuPlates(
         assignments: [BambuPlateAssignment],
         resolvedItems: [(objectId: Int, mesh: TriangleMesh)],
-        zip: ZipArchive,
+        entries: EntryIndex,
         projectColors: [String]?,
         projectTypes: [String]?,
         palette: [String]
@@ -231,10 +259,10 @@ public struct ThreeMFLoader {
             }
             mesh = Self.finalizeMesh(mesh, hasPalette: !palette.isEmpty)
 
-            let thumbnail = try zip.dataCaseInsensitive(for: "Metadata/plate_\(assignment.id).png", sizeLimit: options.maxThumbnailBytes)
+            let thumbnail = try entries.data(for: "Metadata/plate_\(assignment.id).png", sizeLimit: options.maxThumbnailBytes)
 
             var stats: PlateStats? = nil
-            if let statsData = try zip.dataCaseInsensitive(for: "Metadata/plate_\(assignment.id).json", sizeLimit: options.maxMetadataBytes) {
+            if let statsData = try entries.data(for: "Metadata/plate_\(assignment.id).json", sizeLimit: options.maxMetadataBytes) {
                 stats = BambuPlateStatsParser.parseStats(json: statsData, colors: projectColors, types: projectTypes)
             }
 

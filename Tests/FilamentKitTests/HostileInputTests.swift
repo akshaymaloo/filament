@@ -117,4 +117,14 @@ final class HostileInputTests: XCTestCase {
         XCTAssertEqual(mesh.triangleColorIndices, [0, 4, 0])
         XCTAssertEqual(mesh.indices, [0, 1, 2, 3, 4, 5, 6, 7, 8])
     }
+
+
+    func testMissingExternalPartIsLookedUpOnce() throws {
+        let data = HostileFixtures.missingExternalPart(references: 100_000, paddingEntries: 2_000)
+        let start = Date()
+        let doc = try ThreeMFLoader().load(data: data)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 10)
+        XCTAssertEqual(doc.plates.first?.mesh.triangleCount, 1)
+        XCTAssertNotNil(doc.plates.first?.thumbnail)
+    }
 }

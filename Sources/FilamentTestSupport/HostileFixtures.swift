@@ -155,4 +155,16 @@ public enum HostileFixtures {
             + "</components></object>"
         return package(model: modelXML(resources: leaf + parent, build: "<item objectid=\"2\"/>"))
     }
+
+    /// Padding entries make every uncached lookup of the missing part scan a
+    /// long entry list.
+    public static func missingExternalPart(references: Int, paddingEntries: Int) -> Data {
+        let missing = String(repeating: "<component p:path=\"/3D/Objects/missing.model\" objectid=\"1\"/>", count: references)
+        let resources = "<object id=\"1\" type=\"model\">\(triangleObject)</object>"
+            + "<object id=\"2\" type=\"model\"><components><component objectid=\"1\"/>\(missing)</components></object>"
+        let settings = "<config><plate><metadata key=\"plater_id\" value=\"1\"/><model_instance><metadata key=\"object_id\" value=\"2\"/></model_instance></plate></config>"
+        var extra: [(String, Data)] = (0..<paddingEntries).map { ("Padding/entry_\($0).bin", Data()) }
+        extra.append(("metadata/PLATE_1.PNG", TinyPNGFixture.data))
+        return package(model: modelXML(resources: resources, build: "<item objectid=\"2\"/>"), modelSettings: settings, extraEntries: extra)
+    }
 }
