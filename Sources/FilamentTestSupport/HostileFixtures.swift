@@ -224,4 +224,14 @@ public enum HostileFixtures {
     3 0 1 2
 
     """.utf8)
+
+    /// Elements without properties consume no body bytes, so their
+    /// declared counts are free to the attacker.
+    public static var plyEmptyElements: Data {
+        Data(("ply\nformat ascii 1.0\n" + String(repeating: "element junk 50000000\n", count: 400) + "end_header\n").utf8)
+    }
+
+    public static var plyCountsExceedBody: Data {
+        Data("ply\nformat binary_little_endian 1.0\nelement junk 40000000\nproperty uchar a\nend_header\n\u{1}\u{2}".utf8)
+    }
 }

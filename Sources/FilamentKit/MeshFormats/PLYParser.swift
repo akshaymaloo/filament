@@ -157,6 +157,18 @@ public enum PLYParser {
             }
         }
 
+        // Every instance of an element with properties consumes at least one
+        // body byte, so a header can't make the parser loop over instances
+        // the file doesn't contain.
+        let bodyBytes = data.endIndex - bodyStart
+        var declaredInstances = 0
+        for element in elements where !element.properties.isEmpty {
+            declaredInstances += element.count
+            guard declaredInstances <= bodyBytes else {
+                throw FilamentError.malformedMesh("PLY header declares more element instances than the body can hold.")
+            }
+        }
+
         switch resolvedFormat {
         case .ascii:
             let bodyData = data[bodyStart...]
@@ -294,6 +306,8 @@ public enum PLYParser {
                     throw FilamentError.malformedMesh("PLY 'face' element is missing a vertex_indices list property.")
                 }
             }
+
+            guard !element.properties.isEmpty else { continue }
 
             for _ in 0..<element.count {
                 instancePollCounter += 1

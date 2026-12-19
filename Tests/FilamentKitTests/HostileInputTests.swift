@@ -153,4 +153,17 @@ final class HostileInputTests: XCTestCase {
         assertFinite(try OBJParser.parse(data: HostileFixtures.nonFiniteOBJ))
         assertFinite(try PLYParser.parse(data: HostileFixtures.nonFinitePLY))
     }
+
+    func testPLYPropertylessElementsAreSkipped() throws {
+        let start = Date()
+        let mesh = try PLYParser.parse(data: HostileFixtures.plyEmptyElements)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1)
+        XCTAssertTrue(mesh.isEmpty)
+    }
+
+    func testPLYInstanceCountsMustFitTheBody() {
+        XCTAssertThrowsError(try PLYParser.parse(data: HostileFixtures.plyCountsExceedBody)) { error in
+            guard case FilamentError.malformedMesh = error else { return XCTFail("\(error)") }
+        }
+    }
 }
