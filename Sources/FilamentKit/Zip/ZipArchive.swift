@@ -32,6 +32,7 @@ public struct ZipArchive {
     private struct CentralEntry {
         let path: String
         let compressionMethod: UInt16
+        let crc32: UInt32
         let compressedSize: Int
         let uncompressedSize: Int
         let localHeaderOffset: Int
@@ -130,6 +131,7 @@ public struct ZipArchive {
                 throw FilamentError.corruptArchive("bad central directory signature")
             }
             let method = try reader.u16(10)
+            let crc32 = try reader.u32(16)
             let compressedSize32 = try reader.u32(20)
             let uncompressedSize32 = try reader.u32(24)
             let nameLen = Int(try reader.u16(28))
@@ -157,6 +159,7 @@ public struct ZipArchive {
             let entry = CentralEntry(
                 path: name,
                 compressionMethod: method,
+                crc32: crc32,
                 compressedSize: sizes.compressedSize,
                 uncompressedSize: sizes.uncompressedSize,
                 localHeaderOffset: sizes.localHeaderOffset
@@ -323,37 +326,94 @@ public struct ZipArchive {
             return Data()
         }
 
+        let bytesReader = ByteReader(data, offset: dataStart)
+        let output: Data
         switch entry.compressionMethod {
         case 0: // STORE
-            let bytesReader = ByteReader(data, offset: dataStart)
-            return try bytesReader.slice(0, length: entry.uncompressedSize)
+            output = try bytesReader.slice(0, length: entry.uncompressedSize)
         case 8: // DEFLATE (raw)
-            let bytesReader = ByteReader(data, offset: dataStart)
             let compressed = try bytesReader.slice(0, length: entry.compressedSize)
-            return try Self.inflate(compressed, expectedSize: entry.uncompressedSize, path: entry.path)
+            output = try Self.inflate(compressed, expectedSize: entry.uncompressedSize, path: entry.path)
         default:
             throw FilamentError.unsupportedCompression(method: entry.compressionMethod)
         }
-    }
-
-    private static func inflate(_ compressed: Data, expectedSize: Int, path: String) throws -> Data {
-        var output = Data(count: expectedSize)
-        let decodedCount: Int = output.withUnsafeMutableBytes { dstRaw -> Int in
-            compressed.withUnsafeBytes { srcRaw -> Int in
-                guard let dstBase = dstRaw.bindMemory(to: UInt8.self).baseAddress,
-                      let srcBase = srcRaw.bindMemory(to: UInt8.self).baseAddress else {
-                    return 0
-                }
-                return compression_decode_buffer(
-                    dstBase, expectedSize,
-                    srcBase, compressed.count,
-                    nil, COMPRESSION_ZLIB
-                )
-            }
-        }
-        guard decodedCount == expectedSize else {
-            throw FilamentError.corruptArchive("DEFLATE decode size mismatch for \(path): expected \(expectedSize), got \(decodedCount)")
+        guard ZipCRC32.checksum(output) == entry.crc32 else {
+            throw FilamentError.corruptArchive("CRC-32 mismatch for \(entry.path)")
         }
         return output
+    }
+
+    /// Inflates `compressed` and requires the DEFLATE stream to end exactly
+    /// at `expectedSize` bytes: a stream that would produce more is rejected
+    /// instead of being cut to the declared size.
+    private static func inflate(_ compressed: Data, expectedSize: Int, path: String) throws -> Data {
+        var output = Data(count: expectedSize)
+        let result = output.withUnsafeMutableBytes { dst in
+            compressed.withUnsafeBytes { src in
+                inflateExactly(src, into: dst)
+            }
+        }
+        switch result {
+        case .complete:
+            return output
+        case .ended(let produced):
+            throw FilamentError.corruptArchive("DEFLATE decode size mismatch for \(path): expected \(expectedSize), got \(produced)")
+        case .overflowed:
+            throw FilamentError.corruptArchive("DEFLATE decode size mismatch for \(path): expected \(expectedSize), got more")
+        case .failed:
+            throw FilamentError.corruptArchive("invalid or truncated DEFLATE stream for \(path)")
+        }
+    }
+
+    private enum InflateResult {
+        case complete
+        case ended(produced: Int)
+        case overflowed
+        case failed
+    }
+
+    private static func inflateExactly(_ src: UnsafeRawBufferPointer, into dst: UnsafeMutableRawBufferPointer) -> InflateResult {
+        guard let srcBase = src.baseAddress, let dstBase = dst.baseAddress else { return .failed }
+        let stream = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
+        defer { stream.deallocate() }
+        guard compression_stream_init(stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else {
+            return .failed
+        }
+        defer { compression_stream_destroy(stream) }
+        // Once `dst` is full, one spare byte tells "stream ends here" apart
+        // from "stream has more output than declared".
+        let spare = UnsafeMutablePointer<UInt8>.allocate(capacity: 1)
+        defer { spare.deallocate() }
+        var usingSpare = false
+
+        stream.pointee.src_ptr = srcBase.assumingMemoryBound(to: UInt8.self)
+        stream.pointee.src_size = src.count
+        stream.pointee.dst_ptr = dstBase.assumingMemoryBound(to: UInt8.self)
+        stream.pointee.dst_size = dst.count
+
+        while true {
+            let srcBefore = stream.pointee.src_size
+            let dstBefore = stream.pointee.dst_size
+            let status = compression_stream_process(stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
+            switch status {
+            case COMPRESSION_STATUS_END:
+                if usingSpare {
+                    return stream.pointee.dst_size == 0 ? .overflowed : .complete
+                }
+                let produced = dst.count - stream.pointee.dst_size
+                return produced == dst.count ? .complete : .ended(produced: produced)
+            case COMPRESSION_STATUS_OK:
+                if stream.pointee.dst_size == 0 {
+                    if usingSpare { return .overflowed }
+                    usingSpare = true
+                    stream.pointee.dst_ptr = spare
+                    stream.pointee.dst_size = 1
+                } else if stream.pointee.src_size == srcBefore, stream.pointee.dst_size == dstBefore {
+                    return .failed
+                }
+            default:
+                return .failed
+            }
+        }
     }
 }

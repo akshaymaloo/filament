@@ -282,6 +282,61 @@ final class ZipArchiveTests: XCTestCase {
         }
     }
 
+    func testDeflateStreamLongerThanDeclaredSizeThrows() {
+        let content = Data(String(repeating: "<vertex x=\"1\" y=\"2\" z=\"3\"/>", count: 50).utf8)
+        let declared = content.count / 3
+        var writer = ZipWriter()
+        writer.addEntry(path: "file.txt", data: content, method: .deflate, declaredUncompressedSizeOverride: declared)
+        // CRC of the declared-length prefix, so only the end-of-stream check can catch the cut.
+        let data = FilamentFixtureFactory.replacingCentralCRC(
+            of: "file.txt",
+            in: writer.finalize(),
+            with: CRC32.checksum(content.prefix(declared))
+        )
+        let zip = try! ZipArchive(data: data)
+        XCTAssertThrowsError(try zip.data(for: "file.txt")) { error in
+            guard case FilamentError.corruptArchive(let message) = error else {
+                return XCTFail("Expected corruptArchive, got \(error)")
+            }
+            XCTAssertTrue(message.contains("DEFLATE decode size mismatch"), message)
+        }
+    }
+
+    func testInvalidDeflateStreamThrows() throws {
+        var (data, centralDirOffset) = buildSingleEntryArchive(content: Data(repeating: 0xFF, count: 16))
+        data.replaceSubrange((centralDirOffset + 10)..<(centralDirOffset + 12), with: le16(8))
+        let zip = try ZipArchive(data: data)
+        XCTAssertThrowsError(try zip.data(for: "file.txt")) { error in
+            guard case FilamentError.corruptArchive = error else {
+                return XCTFail("Expected corruptArchive, got \(error)")
+            }
+        }
+    }
+
+    func testCRCMismatchThrowsForStoreAndDeflate() {
+        for method in [ZipWriter.Method.store, .deflate] {
+            var writer = ZipWriter()
+            writer.addEntry(path: "file.txt", data: Data("checksummed payload".utf8), method: method)
+            let data = FilamentFixtureFactory.replacingCentralCRC(of: "file.txt", in: writer.finalize(), with: 0xDEAD_BEEF)
+            let zip = try! ZipArchive(data: data)
+            XCTAssertThrowsError(try zip.data(for: "file.txt"), "\(method)") { error in
+                guard case FilamentError.corruptArchive(let message) = error else {
+                    return XCTFail("Expected corruptArchive, got \(error)")
+                }
+                XCTAssertTrue(message.contains("CRC-32 mismatch"), message)
+            }
+        }
+    }
+
+    func testZipCRC32MatchesReferenceValues() {
+        XCTAssertEqual(ZipCRC32.checksum(Data("123456789".utf8)), 0xCBF4_3926)
+        XCTAssertEqual(ZipCRC32.checksum(Data()), 0)
+        let bytes = Data((0..<1031).map { UInt8(truncatingIfNeeded: $0 &* 131 &+ 7) })
+        for length in [1, 7, 8, 9, 64, 1031] {
+            XCTAssertEqual(ZipCRC32.checksum(bytes.prefix(length)), CRC32.checksum(bytes.prefix(length)), "length \(length)")
+        }
+    }
+
     // MARK: - Genuine ZIP64 EOCD + locator (not just the per-entry extra field)
 
     /// Builds an archive whose *EOCD itself* declares ZIP64 sentinel values

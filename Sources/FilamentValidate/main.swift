@@ -679,6 +679,28 @@ run("ZIP64 EOCD values beyond Int.max are rejected") {
     check("zip64 EOCD directory size Int.max: clamped, entry still reads", clampedEntry == FilamentFixtureFactory.craftedEntryContent)
 }
 
+// MARK: - DEFLATE end-of-stream and CRC-32 are verified
+
+run("DEFLATE stream longer than its declared size is rejected") {
+    let content = Data(String(repeating: "<vertex x=\"1\" y=\"2\" z=\"3\"/>", count: 50).utf8)
+    let declared = content.count / 3
+    var writer = ZipWriter()
+    writer.addEntry(path: "file.txt", data: content, method: .deflate, declaredUncompressedSizeOverride: declared)
+    let data = FilamentFixtureFactory.replacingCentralCRC(of: "file.txt", in: writer.finalize(), with: CRC32.checksum(content.prefix(declared)))
+    let zip = try ZipArchive(data: data)
+    check("declared size < real inflated size: corruptArchive(size mismatch)", throwsCorruptArchive(containing: "DEFLATE decode size mismatch") { try zip.data(for: "file.txt") })
+}
+
+run("entries with a wrong CRC-32 are rejected") {
+    for method in [ZipWriter.Method.store, .deflate] {
+        var writer = ZipWriter()
+        writer.addEntry(path: "file.txt", data: Data("checksummed payload".utf8), method: method)
+        let data = FilamentFixtureFactory.replacingCentralCRC(of: "file.txt", in: writer.finalize(), with: 0xDEAD_BEEF)
+        let zip = try ZipArchive(data: data)
+        check("CRC 0xDEADBEEF (\(method)): corruptArchive(CRC-32 mismatch)", throwsCorruptArchive(containing: "CRC-32 mismatch") { try zip.data(for: "file.txt") })
+    }
+}
+
 print("========================================")
 print("\(checkCount - failureCount)/\(checkCount) checks passed")
 if failureCount > 0 {
