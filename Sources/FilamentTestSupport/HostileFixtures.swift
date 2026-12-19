@@ -104,4 +104,16 @@ public enum HostileFixtures {
         let plate = "<plate><metadata key=\"plater_id\" value=\"1\"/><model_instance><metadata key=\"object_id\" value=\"1\"/></model_instance></plate>"
         return package(model: model, modelSettings: "<config>\(plate)\(plate)\(plate)</config>")
     }
+
+    // MARK: - Component graphs
+
+    /// An acyclic chain: object `length` -> `length - 1` -> ... -> 1, where
+    /// object 1 is a single triangle.
+    public static func componentChain(length: Int) -> Data {
+        var resources = "<object id=\"1\" type=\"model\">\(triangleObject)</object>"
+        for id in 2...max(2, length) {
+            resources += "<object id=\"\(id)\" type=\"model\"><components><component objectid=\"\(id - 1)\"/></components></object>"
+        }
+        return package(model: modelXML(resources: resources, build: "<item objectid=\"\(max(2, length))\"/>"))
+    }
 }

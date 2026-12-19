@@ -39,13 +39,28 @@ enum MeshResolver {
         path.hasPrefix("/") ? String(path.dropFirst()) : path
     }
 
-    /// Resolves the mesh for a single object within `partPath`, recursively
-    /// composing component transforms and following cross-part component
-    /// references. `accumulated` is the transform to apply to this object's
-    /// own vertex data (already including everything above it, e.g. the
-    /// build item transform). `extruder` is the 1-based extruder inherited
-    /// from the build item's root object; `partExtruders` (non-empty only for
-    /// the root object) overrides it per direct component object id.
+    /// An object with components whose children are still being visited.
+    private struct Frame {
+        let key: String
+        let partPath: String?
+        let transform: Matrix4
+        let extruder: Int
+        let partExtruders: [Int: Int]
+        let components: [(objectId: Int, transform: Matrix4, path: String?)]
+        var next = 0
+    }
+
+    /// Resolves the mesh for a single object within `partPath`, composing
+    /// component transforms and following cross-part component references.
+    /// `accumulated` is the transform to apply to this object's own vertex
+    /// data (already including everything above it, e.g. the build item
+    /// transform). `extruder` is the 1-based extruder inherited from the
+    /// build item's root object; `partExtruders` (non-empty only for the
+    /// root object) overrides it per direct component object id.
+    ///
+    /// The traversal uses an explicit stack: a long acyclic component chain
+    /// would otherwise overflow the small stacks of Quick Look and
+    /// cooperative-pool threads.
     static func resolveMesh(
         provider: PartProvider,
         partPath: String?,
@@ -55,74 +70,80 @@ enum MeshResolver {
         partExtruders: [Int: Int] = [:],
         context: inout ResolutionContext
     ) throws -> TriangleMesh {
+        var combined = TriangleMesh()
+        var stack: [Frame] = []
+
         // A small file can describe an exponentially large mesh through a
         // component DAG (A = 10x B, B = 10x C, ...); the cycle guard alone
         // doesn't stop that, so bound both the node visits and the triangles
         // produced, and poll cancellation as we go.
-        context.visitedNodes += 1
-        guard context.visitedNodes <= Self.maxComponentVisits else {
-            throw FilamentError.malformedXML("component graph expands to more than \(Self.maxComponentVisits) object references")
-        }
-        if context.visitedNodes & 0xFFF == 0, let shouldCancel = context.shouldCancel, shouldCancel() {
-            throw FilamentError.cancelled
+        func visit(partPath: String?, objectId: Int, transform: Matrix4, extruder: Int, partExtruders: [Int: Int]) throws {
+            context.visitedNodes += 1
+            guard context.visitedNodes <= Self.maxComponentVisits else {
+                throw FilamentError.malformedXML("component graph expands to more than \(Self.maxComponentVisits) object references")
+            }
+            if context.visitedNodes & 0xFFF == 0, let shouldCancel = context.shouldCancel, shouldCancel() {
+                throw FilamentError.cancelled
+            }
+
+            // The cycle-guard key must include the part, since the same object
+            // id can legitimately exist independently in different parts.
+            let key = "\(partPath ?? "")#\(objectId)"
+            guard !context.visiting.contains(key) else {
+                throw FilamentError.malformedXML("cyclic component reference involving object \(objectId) in part \(partPath ?? "<root>")")
+            }
+
+            // A missing referenced object degrades gracefully to no geometry.
+            guard let definition = try provider(partPath)[objectId] else { return }
+
+            switch definition {
+            case .excluded:
+                // "support"/"other" objects are excluded from the rendered
+                // mesh, triangle count, and dimensions (but Bambu plate
+                // assignment referencing this object id still works).
+                return
+            case .mesh(let mesh, let paintStates):
+                guard !mesh.isEmpty else { return }
+                context.resolvedTriangles += mesh.triangleCount
+                guard context.resolvedTriangles <= context.triangleLimit else {
+                    throw FilamentError.meshTooLarge(triangles: context.resolvedTriangles, limit: context.triangleLimit)
+                }
+                let transformed = mesh.positions.map { transform.apply(to: $0) }
+                // Per-triangle palette index: a painted triangle (paintState >= 1)
+                // uses its own decoded extruder; otherwise it falls back to the
+                // inherited extruder (default 1, i.e. palette index 0).
+                let colorIndices: [UInt8] = (0..<mesh.triangleCount).map { i in
+                    let paintState = i < paintStates.count ? paintStates[i] : 0
+                    return Self.paletteIndex(forExtruder: paintState >= 1 ? paintState : extruder)
+                }
+                combined.append(TriangleMesh(positions: transformed, indices: mesh.indices, triangleColorIndices: colorIndices))
+            case .components(let components):
+                context.visiting.insert(key)
+                stack.append(Frame(key: key, partPath: partPath, transform: transform, extruder: extruder,
+                                   partExtruders: partExtruders, components: components))
+            }
         }
 
-        // The cycle-guard key must include the part, since the same object id
-        // can legitimately exist independently in different parts.
-        let key = "\(partPath ?? "")#\(objectId)"
-        guard !context.visiting.contains(key) else {
-            throw FilamentError.malformedXML("cyclic component reference involving object \(objectId) in part \(partPath ?? "<root>")")
-        }
-
-        let objects = try provider(partPath)
-        guard let definition = objects[objectId] else {
-            // Referenced object is missing; degrade gracefully to an empty mesh.
-            return TriangleMesh()
-        }
-        context.visiting.insert(key)
-        defer { context.visiting.remove(key) }
-
-        switch definition {
-        case .excluded:
-            // "support"/"other" objects are excluded from the rendered mesh,
-            // triangle count, and dimensions (but empty is still a valid
-            // mesh, so e.g. Bambu plate assignment referencing this object
-            // id doesn't break).
-            return TriangleMesh()
-        case .mesh(let mesh, let paintStates):
-            guard !mesh.isEmpty else { return TriangleMesh() }
-            context.resolvedTriangles += mesh.triangleCount
-            guard context.resolvedTriangles <= context.triangleLimit else {
-                throw FilamentError.meshTooLarge(triangles: context.resolvedTriangles, limit: context.triangleLimit)
+        try visit(partPath: partPath, objectId: objectId, transform: accumulated, extruder: extruder, partExtruders: partExtruders)
+        while let top = stack.last {
+            guard top.next < top.components.count else {
+                context.visiting.remove(top.key)
+                stack.removeLast()
+                continue
             }
-            let transformed = mesh.positions.map { accumulated.apply(to: $0) }
-            // Per-triangle palette index: a painted triangle (paintState >= 1)
-            // uses its own decoded extruder; otherwise it falls back to the
-            // inherited extruder (default 1, i.e. palette index 0).
-            let colorIndices: [UInt8] = (0..<mesh.triangleCount).map { i in
-                let paintState = i < paintStates.count ? paintStates[i] : 0
-                return Self.paletteIndex(forExtruder: paintState >= 1 ? paintState : extruder)
-            }
-            return TriangleMesh(positions: transformed, indices: mesh.indices, triangleColorIndices: colorIndices)
-        case .components(let components):
-            var combined = TriangleMesh()
-            for component in components {
-                // An explicit p:path switches lookup to that external part;
-                // otherwise the component stays within the current part.
-                let childPath = component.path.map(Self.normalizePartPath) ?? partPath
-                let childTransform = component.transform.compose(accumulated)
-                let childMesh = try resolveMesh(
-                    provider: provider,
-                    partPath: childPath,
-                    objectId: component.objectId,
-                    accumulated: childTransform,
-                    extruder: partExtruders[component.objectId] ?? extruder,
-                    context: &context
-                )
-                combined.append(childMesh)
-            }
-            return combined
+            let component = top.components[top.next]
+            stack[stack.count - 1].next += 1
+            // An explicit p:path switches lookup to that external part;
+            // otherwise the component stays within the current part.
+            try visit(
+                partPath: component.path.map(Self.normalizePartPath) ?? top.partPath,
+                objectId: component.objectId,
+                transform: component.transform.compose(top.transform),
+                extruder: top.partExtruders[component.objectId] ?? top.extruder,
+                partExtruders: [:]
+            )
         }
+        return combined
     }
 
     /// Maps a 1-based extruder to a palette index; anything outside 1...255

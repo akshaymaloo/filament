@@ -42,4 +42,28 @@ final class HostileInputTests: XCTestCase {
         XCTAssertEqual(doc.plates.map(\.id), [1, 2, 3])
         XCTAssertEqual(doc.plates.map(\.name), ["Plate 1", "Plate 2", "Plate 3"])
     }
+
+    // MARK: - Component graphs
+
+    func testLongComponentChainResolvesOnSmallStack() async throws {
+        let data = HostileFixtures.componentChain(length: 50_000)
+        // Cooperative-pool threads have a 512 KB stack, where the old
+        // recursive resolver crashed at ~1,300 levels.
+        let triangles = try await Task.detached {
+            try ThreeMFLoader().load(data: data).plates.first?.mesh.triangleCount
+        }.value
+        XCTAssertEqual(triangles, 1)
+    }
+
+    func testCyclicComponentsStillRejected() throws {
+        let model = """
+        <?xml version="1.0"?><model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>\
+        <object id="1" type="model"><components><component objectid="2"/></components></object>\
+        <object id="2" type="model"><components><component objectid="1"/></components></object>\
+        </resources><build><item objectid="1"/></build></model>
+        """
+        XCTAssertThrowsError(try ThreeMFLoader().load(data: HostileFixtures.package(model: model))) { error in
+            guard case FilamentError.malformedXML = error else { return XCTFail("\(error)") }
+        }
+    }
 }
