@@ -477,42 +477,61 @@ run("object type=support/other excluded from render, solidsupport kept") {
 
 // MARK: - Fix 6: aggregate zip-bomb cap, unlimited-metadata cap, DEFLATE ratio bomb
 
-run("tiny maxTotalUncompressedBytes rejects an otherwise-valid package") {
-    var options = ThreeMFLoader.Options.default
-    options.maxTotalUncompressedBytes = 32
-    let data = FilamentFixtureFactory.minimalCube(deflate: true)
+func throwsCorruptArchive(containing fragment: String, _ body: () throws -> Any?) -> Bool {
     do {
-        _ = try ThreeMFLoader(options: options).load(data: data)
-        check("tiny maxTotalUncompressedBytes: load throws", false)
+        _ = try body()
+        return false
+    } catch FilamentError.corruptArchive(let message) {
+        return message.contains(fragment)
     } catch {
-        check("tiny maxTotalUncompressedBytes: load throws", true)
+        return false
     }
 }
 
-run("tiny maxMetadataBytes rejects a package with metadata configs") {
+func archiveEntrySize(_ path: String, in data: Data) throws -> Int {
+    try ZipArchive(data: data).data(for: path)?.count ?? 0
+}
+
+run("aggregate cap rejects entries that fit individually") {
+    let data = FilamentFixtureFactory.minimalCube(deflate: true)
+    let cap = try archiveEntrySize("_rels/.rels", in: data) + archiveEntrySize("3D/3dmodel.model", in: data) - 1
     var options = ThreeMFLoader.Options.default
-    options.maxMetadataBytes = 8
-    let data = FilamentFixtureFactory.bambuTwoPlates()
+    options.maxTotalUncompressedBytes = cap
     do {
         _ = try ThreeMFLoader(options: options).load(data: data)
-        check("tiny maxMetadataBytes: load throws", false)
+        check("aggregate cap: throws archiveTooLarge", false)
+    } catch FilamentError.archiveTooLarge(let limit) {
+        check("aggregate cap: throws archiveTooLarge(limit: \(cap))", limit == cap)
     } catch {
-        check("tiny maxMetadataBytes: load throws", true)
+        check("aggregate cap: throws archiveTooLarge (got \(error))", false)
+    }
+}
+
+run("maxMetadataBytes rejects Metadata/model_settings.config") {
+    let data = FilamentFixtureFactory.bambuTwoPlates()
+    // `_rels/.rels` shares this cap and is read first; size the cap so it passes.
+    let cap = try archiveEntrySize("_rels/.rels", in: data)
+    var options = ThreeMFLoader.Options.default
+    options.maxMetadataBytes = cap
+    do {
+        _ = try ThreeMFLoader(options: options).load(data: data)
+        check("metadata cap: throws entryTooLarge", false)
+    } catch FilamentError.entryTooLarge(let path, _, let limit) {
+        check("metadata cap: entryTooLarge for model_settings.config", path == "Metadata/model_settings.config" && limit == cap)
+    } catch {
+        check("metadata cap: throws entryTooLarge (got \(error))", false)
     }
 }
 
 run("DEFLATE entry with a lying (implausible-ratio) declared size is rejected") {
     var options = ThreeMFLoader.Options.default
-    // Raise the per-part cap well above the claimed size so the ratio check
-    // (not the plain size-limit check) is what fires.
+    // Lift the per-part and aggregate caps so only the ratio check can fire.
     options.maxModelPartBytes = 2 * 1024 * 1024 * 1024
+    options.maxTotalUncompressedBytes = .max
     let data = FilamentFixtureFactory.lyingHeaderEntry(claimedUncompressedBytes: 1024 * 1024 * 1024)
-    do {
-        _ = try ThreeMFLoader(options: options).load(data: data)
-        check("lyingHeaderEntry: load throws before over-allocating", false)
-    } catch {
-        check("lyingHeaderEntry: load throws before over-allocating", true)
-    }
+    check("lyingHeaderEntry: corruptArchive(implausible compression ratio)", throwsCorruptArchive(containing: "implausible compression ratio") {
+        try ThreeMFLoader(options: options).load(data: data)
+    })
 }
 
 // MARK: - Fix 3: triangle budget / cancellation
@@ -641,17 +660,6 @@ run("component fan-out bomb is bounded") {
 }
 
 // MARK: - ZIP64 fields near Int.max throw corruptArchive instead of trapping
-
-func throwsCorruptArchive(containing fragment: String, _ body: () throws -> Any?) -> Bool {
-    do {
-        _ = try body()
-        return false
-    } catch FilamentError.corruptArchive(let message) {
-        return message.contains(fragment)
-    } catch {
-        return false
-    }
-}
 
 run("ZIP64 extra field values near Int.max are rejected") {
     let path = FilamentFixtureFactory.craftedEntryPath
