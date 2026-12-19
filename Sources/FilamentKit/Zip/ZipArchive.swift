@@ -337,7 +337,7 @@ public struct ZipArchive {
     }
 
     private static func inflate(_ compressed: Data, expectedSize: Int, path: String) throws -> Data {
-        var output = [UInt8](repeating: 0, count: expectedSize)
+        var output = Data(count: expectedSize)
         let decodedCount: Int = output.withUnsafeMutableBytes { dstRaw -> Int in
             compressed.withUnsafeBytes { srcRaw -> Int in
                 guard let dstBase = dstRaw.bindMemory(to: UInt8.self).baseAddress,
@@ -354,6 +354,6 @@ public struct ZipArchive {
         guard decodedCount == expectedSize else {
             throw FilamentError.corruptArchive("DEFLATE decode size mismatch for \(path): expected \(expectedSize), got \(decodedCount)")
         }
-        return Data(output)
+        return output
     }
 }
