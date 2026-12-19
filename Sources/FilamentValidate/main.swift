@@ -709,6 +709,48 @@ run("entries with a wrong CRC-32 are rejected") {
     }
 }
 
+run("hostile inputs: bounded, finite, no crash") {
+    func allFinite(_ mesh: TriangleMesh?) -> Bool {
+        guard let mesh, !mesh.positions.isEmpty else { return false }
+        return mesh.positions.allSatisfy { $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }
+    }
+    let intMinExtruder = try ThreeMFLoader().load(data: HostileFixtures.objectWithExtruder("-9223372036854775808"))
+    check("extruder Int.min: palette index 0", intMinExtruder.plates.first?.mesh.triangleColorIndices == [0])
+    let leaf = try ThreeMFLoader().load(data: HostileFixtures.componentObjectWithExtruders(objectExtruder: 3, partExtruder: nil))
+    check("external-part component: uses root object extruder", leaf.plates.first?.mesh.triangleColorIndices == [2])
+    let plates = try ThreeMFLoader().load(data: HostileFixtures.duplicatePlateIds())
+    check("duplicate plater_id: renumbered to [1,2,3]", plates.plates.map { $0.id } == [1, 2, 3])
+    let amplified = try ThreeMFLoader().load(data: HostileFixtures.plateAmplification(triangles: 10, instances: 5_000))
+    check("object listed 5000x on a plate: counted once", amplified.plates.first?.mesh.triangleCount == 10)
+    let vertices = try ThreeMFLoader().load(data: HostileFixtures.vertexAmplification(vertices: 20_000, instances: 2_000))
+    check("unreferenced vertices not copied per instance", vertices.plates.first?.mesh.positions.count == 6_000)
+    let chain = try ThreeMFLoader().load(data: HostileFixtures.componentChain(length: 50_000))
+    check("50k-deep component chain: resolves", chain.plates.first?.mesh.triangleCount == 1)
+    let inf = try ThreeMFLoader().load(data: HostileFixtures.itemWithTransform("1e39 0 0 0 1 0 0 0 1 0 0 0"))
+    check("1e39 transform: finite mesh", allFinite(inf.plates.first?.mesh))
+    let asciiSTL = try STLParser.parse(data: HostileFixtures.nonFiniteASCIISTL)
+    let binarySTL = try STLParser.parse(data: HostileFixtures.nonFiniteBinarySTL)
+    let obj = try OBJParser.parse(data: HostileFixtures.nonFiniteOBJ)
+    let ply = try PLYParser.parse(data: HostileFixtures.nonFinitePLY)
+    check("NaN/inf ASCII STL: finite mesh", allFinite(asciiSTL))
+    check("NaN/inf binary STL: finite mesh", allFinite(binarySTL))
+    check("NaN/inf OBJ: finite mesh", allFinite(obj))
+    check("NaN/1e39 PLY: finite mesh", allFinite(ply))
+    let emptyElements = try PLYParser.parse(data: HostileFixtures.plyEmptyElements)
+    check("PLY 400 empty 50M-instance elements: empty mesh", emptyElements.isEmpty)
+    let crlfOBJ = try OBJParser.parse(data: HostileFixtures.crlf(FilamentFixtureFactory.objCube()))
+    check("CRLF OBJ: 12 triangles", crlfOBJ.triangleCount == 12)
+    let crlfPLY = try PLYParser.parse(data: HostileFixtures.crlf(FilamentFixtureFactory.plyBinaryLECube(), headerOnly: true))
+    check("CRLF binary PLY: 12 triangles", crlfPLY.triangleCount == 12)
+    let capped = ModelLoader(options: ThreeMFLoader.Options(maxTextMeshBytes: 100))
+    do {
+        _ = try capped.load(data: FilamentFixtureFactory.objCube(), format: .obj, name: "x")
+        check("maxTextMeshBytes: oversized OBJ throws inputTooLarge", false)
+    } catch FilamentError.inputTooLarge {
+        check("maxTextMeshBytes: oversized OBJ throws inputTooLarge", true)
+    }
+}
+
 print("========================================")
 print("\(checkCount - failureCount)/\(checkCount) checks passed")
 if failureCount > 0 {

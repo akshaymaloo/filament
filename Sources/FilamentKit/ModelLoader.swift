@@ -75,11 +75,11 @@ public struct ModelLoader {
     private func parseMesh(data: Data, format: ModelFormat) throws -> TriangleMesh {
         switch format {
         case .stl:
-            return try STLParser.parse(data: data, maxTriangles: options.maxTriangles, shouldCancel: options.shouldCancel)
+            return try STLParser.parse(data: data, maxTriangles: options.maxTriangles, shouldCancel: options.shouldCancel, maxTextBytes: options.maxTextMeshBytes)
         case .obj:
-            return try OBJParser.parse(data: data, maxTriangles: options.maxTriangles, shouldCancel: options.shouldCancel)
+            return try OBJParser.parse(data: data, maxTriangles: options.maxTriangles, shouldCancel: options.shouldCancel, maxTextBytes: options.maxTextMeshBytes)
         case .ply:
-            return try PLYParser.parse(data: data, maxTriangles: options.maxTriangles, shouldCancel: options.shouldCancel)
+            return try PLYParser.parse(data: data, maxTriangles: options.maxTriangles, shouldCancel: options.shouldCancel, maxTextBytes: options.maxTextMeshBytes)
         case .threeMF:
             // Unreachable: callers only route here for the mesh-only formats.
             return TriangleMesh()
@@ -105,7 +105,7 @@ public struct ModelLoader {
         // multiple of 50) could otherwise claim an extensionless OBJ text file.
         // ASCII STL never has lines starting with "v " or "f ".
         if let text = String(data: data, encoding: .utf8) {
-            let hasVertexLine = text.split(separator: "\n").contains { line in
+            let hasVertexLine = text.split(whereSeparator: \.isNewline).contains { line in
                 let trimmed = line.trimmingCharacters(in: .whitespaces)
                 return trimmed.hasPrefix("v ") || trimmed.hasPrefix("f ")
             }

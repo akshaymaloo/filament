@@ -12,11 +12,13 @@ public enum STLParser {
         case ascii
     }
 
-    public static func parse(data: Data, maxTriangles: Int? = nil, shouldCancel: (() -> Bool)? = nil) throws -> TriangleMesh {
+    /// `maxTextBytes` applies to ASCII STL only.
+    public static func parse(data: Data, maxTriangles: Int? = nil, shouldCancel: (() -> Bool)? = nil, maxTextBytes: Int? = nil) throws -> TriangleMesh {
         switch try classify(data: data) {
         case .binary(let triangleCount):
             return try parseBinary(data: data, triangleCount: triangleCount, maxTriangles: maxTriangles, shouldCancel: shouldCancel)
         case .ascii:
+            try FilamentError.checkTextSize(data.count, limit: maxTextBytes)
             return try parseASCII(data: data, maxTriangles: maxTriangles, shouldCancel: shouldCancel)
         }
     }
@@ -143,7 +145,7 @@ public enum STLParser {
                 let x = try reader.f32(offset); offset += 4
                 let y = try reader.f32(offset); offset += 4
                 let z = try reader.f32(offset); offset += 4
-                triIndices.append(builder.index(for: SIMD3<Float>(x, y, z)))
+                triIndices.append(builder.index(for: SIMD3<Float>(x, y, z).finiteOrZero))
             }
             offset += 2 // attribute byte count
             indices.append(contentsOf: triIndices)
@@ -153,10 +155,6 @@ public enum STLParser {
     }
 
     private static func parseASCII(data: Data, maxTriangles: Int?, shouldCancel: (() -> Bool)?) throws -> TriangleMesh {
-        guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .ascii) else {
-            throw FilamentError.malformedMesh("STL ASCII file is not valid UTF-8/ASCII text.")
-        }
-
         var builder = VertexDeduper()
         var indices: [UInt32] = []
         var pendingTriangleIndices: [UInt32] = []
@@ -164,20 +162,21 @@ public enum STLParser {
         var triangleCount = 0
 
         // Tokenize on any whitespace; tolerant of arbitrary formatting.
-        let tokens = text.split(whereSeparator: { $0.isWhitespace })
-        var i = 0
-        while i < tokens.count {
-            if i & 0xFFFF == 0, let shouldCancel, shouldCancel() {
-                throw FilamentError.cancelled
-            }
-            if tokens[i].caseInsensitiveCompare("vertex") == .orderedSame {
-                guard i + 3 < tokens.count,
-                      let x = Float(tokens[i + 1]),
-                      let y = Float(tokens[i + 2]),
-                      let z = Float(tokens[i + 3]) else {
+        try data.withUnsafeBytes { raw in
+            var tokens = ByteTokenizer(raw)
+            var tokenCount = 0
+            while let token = tokens.next() {
+                tokenCount += 1
+                if tokenCount & 0xFFFF == 0, let shouldCancel, shouldCancel() {
+                    throw FilamentError.cancelled
+                }
+                guard ByteTokenizer.equals(token, lowercase: "vertex") else { continue }
+                guard let x = tokens.next().flatMap(ByteTokenizer.float),
+                      let y = tokens.next().flatMap(ByteTokenizer.float),
+                      let z = tokens.next().flatMap(ByteTokenizer.float) else {
                     throw FilamentError.malformedMesh("STL ASCII 'vertex' line missing numeric components.")
                 }
-                pendingTriangleIndices.append(builder.index(for: SIMD3<Float>(x, y, z)))
+                pendingTriangleIndices.append(builder.index(for: SIMD3<Float>(x, y, z).finiteOrZero))
                 if pendingTriangleIndices.count == 3 {
                     indices.append(contentsOf: pendingTriangleIndices)
                     pendingTriangleIndices.removeAll(keepingCapacity: true)
@@ -186,9 +185,6 @@ public enum STLParser {
                         throw FilamentError.meshTooLarge(triangles: triangleCount, limit: maxTriangles)
                     }
                 }
-                i += 4
-            } else {
-                i += 1
             }
         }
 
