@@ -76,8 +76,10 @@ it ignores `Tests/`, `FilamentValidate`, and `FilamentTestSupport`.
 `.github/workflows/release.yml` then builds a universal `Filament.app`,
 signs it with the Developer ID certificate, notarizes and staples the app and
 the DMG, packages `Filament.zip` / `Filament.dmg` / `SHA256SUMS.txt`, and
-opens a **draft** GitHub release for review. Without the signing secrets
-(e.g. on forks) it falls back to an ad-hoc build.
+opens a **draft** GitHub release for review. On `akshaymaloo/filament` the
+workflow fails if the signing or notarization secrets are missing; forks
+without them get an ad-hoc build. It never replaces the assets of a release
+that is already published.
 
 ### Signing setup (maintainers, once)
 
@@ -87,11 +89,23 @@ opens a **draft** GitHub release for review. Without the signing secrets
 2. In [App Store Connect › Users and Access › Integrations › Team Keys](https://appstoreconnect.apple.com/access/integrations/api),
    create an API key with the **Developer** role. Download `AuthKey_<KEYID>.p8`
    and note the **Issuer ID**.
-3. Store them as repository secrets:
+3. In the repository's **Settings › Environments**, create an environment
+   named `release`:
+   - **Required reviewers**: add the maintainers, so every release run waits
+     for approval before it can read the signing secrets.
+   - **Deployment branches and tags**: select *Selected branches and tags*
+     and add the tag rule `v*`.
+   - In **Settings › Rules › Rulesets**, add a tag ruleset for `v*` that
+     restricts creation, update and deletion to maintainers.
+4. Store the certificate and key as secrets of that environment:
 
    ```bash
    scripts/set-release-secrets.sh DeveloperID.p12 AuthKey_<KEYID>.p8 <issuer-id>
    ```
+
+   Then delete any repository-level copies of the same secrets
+   (`gh secret delete <NAME> -R akshaymaloo/filament`), so only the
+   protected environment can read them.
 
    Then delete the local `.p12`/`.p8` copies or keep them somewhere safe
    outside the repo (`.gitignore` blocks them, but don't rely on it).
@@ -112,6 +126,7 @@ NOTARY_KEYCHAIN_PROFILE=filament scripts/package-release.sh dist
 - [ ] If you touched `FilamentKit`, `swift test --enable-code-coverage && scripts/check-coverage.sh` still meets the threshold.
 - [ ] `FilamentKit` remains dependency-free (no new SwiftPM dependencies).
 - [ ] `xcodegen generate && xcodebuild build -project Filament.xcodeproj -scheme Filament -destination 'platform=macOS' -configuration Debug CODE_SIGNING_ALLOWED=NO` succeeds, if you touched the app or extensions.
+- [ ] `xcodebuild test -project Filament.xcodeproj -scheme FilamentHostTests -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO` passes, if you touched the app or extensions.
 - [ ] Updated the README and/or `CHANGELOG.md` if behavior or setup changed.
 
 ## Reporting bugs with a sample file
