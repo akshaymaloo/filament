@@ -13,6 +13,9 @@ semantic versioning.
 - Models with sharp edges no longer show streaks, spikes, or rounded-looking
   edges: vertex normals are split only along edges sharper than 25° and weighted by
   face angle, so long thin CAD triangles no longer bend the shading.
+- Filament colors are rendered as sRGB, the color space of the hex values in
+  the file. A mid gray `#808080` used to render at about 57% instead of 50%,
+  and pure red picked up some green.
 - Crafted 3MF/ZIP files can no longer crash or exhaust memory in the app or
   the Quick Look extensions: ZIP64 fields near `Int.max`, out-of-range
   extruder numbers, plates that list one object thousands of times, objects

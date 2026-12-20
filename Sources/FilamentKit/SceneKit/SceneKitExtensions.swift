@@ -143,7 +143,7 @@ private func parseFilamentColor(_ hex: String, fallback: NSColor) -> NSColor {
         b = CGFloat(value & 0xFF) / 255.0
         a = 1.0
     }
-    return NSColor(calibratedRed: r, green: g, blue: b, alpha: a)
+    return NSColor(srgbRed: r, green: g, blue: b, alpha: a)
 }
 
 public extension BuildPlate {
