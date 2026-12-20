@@ -81,7 +81,8 @@ final class ThumbnailProvider: QLThumbnailProvider {
         options.maxTriangles = Self.maxThumbnailTriangles
         options.maxModelPartBytes = Self.maxModelPartBytes
         options.maxTotalUncompressedBytes = Self.maxTotalUncompressedBytes
-        options.shouldCancel = { Date() > deadline }
+        let pastDeadline = { Date() > deadline }
+        options.shouldCancel = pastDeadline
 
         let document = try ModelLoader(options: options).load(url: request.fileURL)
         // An empty model is a failure, not a blank render, so Finder keeps the generic icon.
@@ -89,7 +90,7 @@ final class ThumbnailProvider: QLThumbnailProvider {
             throw ThumbnailFailure.emptyModel
         }
 
-        let scene = plate.makeScene()
+        let scene = try plate.makeScene(shouldCancel: pastDeadline)
         let renderer = SCNRenderer(device: device, options: nil)
         renderer.scene = scene
         renderer.pointOfView = scene.previewCameraNode

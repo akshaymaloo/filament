@@ -65,7 +65,7 @@ struct SceneKitView: NSViewRepresentable {
             let style = PreviewStyle.studio(useModelColors: key.useModelColors, isDark: isDark)
             buildTask?.cancel()
             buildTask = Task.detached(priority: .userInitiated) { [weak self] in
-                let scene = plate.makeScene(style: style)
+                guard let scene = try? plate.makeScene(style: style, shouldCancel: { Task.isCancelled }) else { return }
                 await self?.present(scene, for: key)
             }
         }

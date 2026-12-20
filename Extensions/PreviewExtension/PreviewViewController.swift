@@ -194,7 +194,7 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
                     let document = try ModelLoader(options: options).load(url: url)
                     guard !document.hasNoGeometry else { return nil }
                     let index = document.defaultPlateIndex
-                    let scene = document.plates[index].makeScene(style: style)
+                    let scene = try document.plates[index].makeScene(style: style, shouldCancel: { flag.isCancelled })
                     return PreparedPreview(document: document, plateIndex: index, scene: scene)
                 }.value
             } onCancel: {
@@ -363,7 +363,7 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
         let style = currentStyle()
         sceneTask?.cancel()
         sceneTask = Task.detached(priority: .userInitiated) { [weak self] in
-            let scene = plate.makeScene(style: style)
+            guard let scene = try? plate.makeScene(style: style, shouldCancel: { Task.isCancelled }) else { return }
             await self?.presentRebuilt(scene, sceneGeneration: sceneGeneration, requestGeneration: requestGeneration)
         }
     }

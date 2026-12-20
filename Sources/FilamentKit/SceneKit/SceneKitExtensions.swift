@@ -14,18 +14,24 @@ public extension SCNScene {
 }
 
 public extension TriangleMesh {
-    /// Builds an `SCNGeometry` from this mesh's positions/indices with smooth
-    /// per-vertex normals. Returns `nil` for an empty mesh.
+    /// Builds an `SCNGeometry` from this mesh's positions/indices with normals
+    /// that are smooth on curved surfaces and split at sharp edges. Returns `nil` for an empty mesh.
     func makeGeometry() -> SCNGeometry? {
+        (try? makeGeometry(shouldCancel: nil)) ?? nil
+    }
+
+    /// `makeGeometry()` that throws `FilamentError.cancelled` once
+    /// `shouldCancel` returns true.
+    func makeGeometry(shouldCancel: (() -> Bool)?) throws -> SCNGeometry? {
         // Every index handed to `SCNGeometryElement` must be in-range: an
         // out-of-range index is otherwise silently accepted by SceneKit and
         // can crash the Metal renderer reading past the vertex buffer.
         let mesh = sanitizedForRendering()
         guard !mesh.isEmpty else { return nil }
 
-        let (positionSource, normalSource) = mesh.makeSmoothedSources()
+        let (positionSource, normalSource, indices) = try mesh.makeCreasedSources(shouldCancel: shouldCancel)
 
-        let indexData = mesh.indices.withUnsafeBufferPointer { Data(buffer: $0) }
+        let indexData = indices.withUnsafeBufferPointer { Data(buffer: $0) }
         let element = SCNGeometryElement(
             data: indexData,
             primitiveType: .triangles,
@@ -38,25 +44,31 @@ public extension TriangleMesh {
 
     /// Groups this mesh's triangles by `triangleColorIndices`, building one
     /// `SCNGeometry` per distinct palette index, so each can be given its own
-    /// per-filament material. Every geometry shares the same (smooth,
-    /// per-vertex) position/normal sources as `makeGeometry()`, but its
+    /// per-filament material. Every geometry shares the same position/normal
+    /// sources as `makeGeometry()`, but its
     /// element only lists the triangles belonging to that color group.
     /// Returns an empty array if there is no (complete) per-triangle color
     /// data, or the mesh is empty.
     func makeColorGroupedGeometries() -> [(paletteIndex: UInt8, geometry: SCNGeometry)] {
+        (try? makeColorGroupedGeometries(shouldCancel: nil)) ?? []
+    }
+
+    /// `makeColorGroupedGeometries()` that throws `FilamentError.cancelled`
+    /// once `shouldCancel` returns true.
+    func makeColorGroupedGeometries(shouldCancel: (() -> Bool)?) throws -> [(paletteIndex: UInt8, geometry: SCNGeometry)] {
         // See `makeGeometry()`: indices must be sanitized before being handed
         // to `SCNGeometryElement`.
         let mesh = sanitizedForRendering()
         guard !mesh.isEmpty, let colorIndices = mesh.triangleColorIndices, colorIndices.count == mesh.triangleCount else { return [] }
 
-        let (positionSource, normalSource) = mesh.makeSmoothedSources()
+        let (positionSource, normalSource, indices) = try mesh.makeCreasedSources(shouldCancel: shouldCancel)
 
         // Group triangles by palette index, preserving original triangle order within each group.
         var groupedIndices: [UInt8: [UInt32]] = [:]
         for triangle in 0..<mesh.triangleCount {
             let paletteIndex = colorIndices[triangle]
             let base = triangle * 3
-            groupedIndices[paletteIndex, default: []].append(contentsOf: [mesh.indices[base], mesh.indices[base + 1], mesh.indices[base + 2]])
+            groupedIndices[paletteIndex, default: []].append(contentsOf: [indices[base], indices[base + 1], indices[base + 2]])
         }
 
         return groupedIndices.sorted { $0.key < $1.key }.compactMap { paletteIndex, triangleIndices -> (paletteIndex: UInt8, geometry: SCNGeometry)? in
@@ -73,31 +85,39 @@ public extension TriangleMesh {
         }
     }
 
-    /// Computes smooth per-vertex normals (face-normal-weighted average) and
-    /// wraps both positions and normals as `SCNGeometrySource`s. Assumes
-    /// `self` has already been sanitized (every index `< positions.count`).
-    private func makeSmoothedSources() -> (position: SCNGeometrySource, normal: SCNGeometrySource) {
-        var normals = [SIMD3<Float>](repeating: .zero, count: positions.count)
-        var triangleIndex = 0
-        while triangleIndex + 2 < indices.count {
-            let i0 = Int(indices[triangleIndex])
-            let i1 = Int(indices[triangleIndex + 1])
-            let i2 = Int(indices[triangleIndex + 2])
-            triangleIndex += 3
-            let v0 = positions[i0], v1 = positions[i1], v2 = positions[i2]
-            let faceNormal = simd_cross(v1 - v0, v2 - v0)
-            normals[i0] += faceNormal
-            normals[i1] += faceNormal
-            normals[i2] += faceNormal
-        }
-        let smoothed = normals.map { n -> SIMD3<Float> in
-            let len = simd_length(n)
-            return len > 0 ? n / len : SIMD3<Float>(0, 0, 1)
-        }
+    /// Assumes `self` has already been sanitized (every index
+    /// `< positions.count`).
+    private func makeCreasedSources(shouldCancel: (() -> Bool)?) throws -> (position: SCNGeometrySource, normal: SCNGeometrySource, indices: [UInt32]) {
+        let creased = try creasedNormalMesh(shouldCancel: shouldCancel)
+        let positionSource = Self.floatSource(count: creased.sourceVertices.count, semantic: .vertex) { positions[Int(creased.sourceVertices[$0])] }
+        let normalSource = Self.floatSource(count: creased.normals.count, semantic: .normal) { creased.normals[$0] }
+        return (positionSource, normalSource, creased.indices)
+    }
 
-        let positionSource = SCNGeometrySource(vertices: positions.map { SCNVector3($0.x, $0.y, $0.z) })
-        let normalSource = SCNGeometrySource(normals: smoothed.map { SCNVector3($0.x, $0.y, $0.z) })
-        return (positionSource, normalSource)
+    /// Packs vectors as 12-byte Float triples. `SCNVector3` holds CGFloat
+    /// (8 bytes per component on 64-bit), so going through it would double
+    /// the memory of every vertex buffer.
+    static func floatSource(count: Int, semantic: SCNGeometrySource.Semantic, _ vector: (Int) -> SIMD3<Float>) -> SCNGeometrySource {
+        var data = Data(count: count * 12)
+        data.withUnsafeMutableBytes { raw in
+            let floats = raw.bindMemory(to: Float.self)
+            for i in 0..<count {
+                let v = vector(i)
+                floats[i * 3] = v.x
+                floats[i * 3 + 1] = v.y
+                floats[i * 3 + 2] = v.z
+            }
+        }
+        return SCNGeometrySource(
+            data: data,
+            semantic: semantic,
+            vectorCount: count,
+            usesFloatComponents: true,
+            componentsPerVector: 3,
+            bytesPerComponent: 4,
+            dataOffset: 0,
+            dataStride: 12
+        )
     }
 }
 
@@ -133,6 +153,14 @@ public extension BuildPlate {
     /// shadow and image-based environment reflections.
     /// Construction only — no offscreen rendering is performed.
     func makeScene(style: PreviewStyle = .default) -> SCNScene {
+        // Without a cancellation check, building the scene cannot throw.
+        try! makeScene(style: style, shouldCancel: nil)
+    }
+
+    /// `makeScene(style:)` that throws `FilamentError.cancelled` once
+    /// `shouldCancel` returns true, so a host can abandon the normal pass on
+    /// a large mesh.
+    func makeScene(style: PreviewStyle = .default, shouldCancel: (() -> Bool)?) throws -> SCNScene {
         let scene = SCNScene()
         scene.background.contents = style.backgroundColor
 
@@ -143,7 +171,7 @@ public extension BuildPlate {
 
         let bbox = mesh.boundingBox
         let colorGroups: [(paletteIndex: UInt8, geometry: SCNGeometry)] =
-            (style.useModelColors && !palette.isEmpty) ? mesh.makeColorGroupedGeometries() : []
+            (style.useModelColors && !palette.isEmpty) ? try mesh.makeColorGroupedGeometries(shouldCancel: shouldCancel) : []
 
         if !colorGroups.isEmpty {
             // Multi-color path: one SCNGeometry/material per distinct
@@ -169,7 +197,7 @@ public extension BuildPlate {
             }
             modelNode.castsShadow = true
             uprightRoot.addChildNode(modelNode)
-        } else if let geometry = mesh.makeGeometry() {
+        } else if let geometry = try mesh.makeGeometry(shouldCancel: shouldCancel) {
             let material = SCNMaterial()
             material.diffuse.contents = style.modelColor
             material.lightingModel = .physicallyBased

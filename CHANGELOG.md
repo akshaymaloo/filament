@@ -10,6 +10,9 @@ semantic versioning.
 
 ### Fixed
 
+- Models with sharp edges no longer show streaks, spikes, or rounded-looking
+  edges: vertex normals are split only along edges sharper than 25° and weighted by
+  face angle, so long thin CAD triangles no longer bend the shading.
 - Crafted 3MF/ZIP files can no longer crash or exhaust memory in the app or
   the Quick Look extensions: ZIP64 fields near `Int.max`, out-of-range
   extruder numbers, plates that list one object thousands of times, objects
