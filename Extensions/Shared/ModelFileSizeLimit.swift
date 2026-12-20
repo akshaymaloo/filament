@@ -1,10 +1,11 @@
 import Foundation
 
 /// Rejects mesh files too large for a Quick Look host before any parsing.
-/// Text formats (ASCII STL/PLY, OBJ) spend far more bytes per triangle than
-/// binary ones, so they get a stricter limit; binary meshes are bounded by
-/// the triangle cap and only need a looser one. 3MF packages are left to the
-/// loader's archive limits.
+/// Text formats (ASCII STL/PLY, OBJ, glTF JSON) spend far more bytes per
+/// triangle than binary ones and cost more memory to parse, so they get a
+/// stricter limit; binary meshes are bounded by the triangle cap and only
+/// need a looser one. The JSON chunk of a GLB file is text and gets the text
+/// limit. 3MF packages are left to the loader's archive limits.
 struct ModelFileSizeLimit {
     var maxTextBytes: Int
     var maxBinaryBytes: Int
@@ -38,6 +39,18 @@ struct ModelFileSizeLimit {
         if fileBytes > limit {
             throw TooLarge(fileBytes: fileBytes, limit: limit)
         }
+        if let jsonBytes = Self.glbJSONChunkLength(prefix: prefix), jsonBytes > maxTextBytes {
+            throw TooLarge(fileBytes: fileBytes, limit: maxTextBytes)
+        }
+    }
+
+    /// Length of a GLB file's first chunk, which the format requires to be
+    /// its JSON.
+    static func glbJSONChunkLength(prefix: Data) -> Int? {
+        guard prefix.count >= 20, prefix.starts(with: Array("glTF".utf8)) else { return nil }
+        return prefix[prefix.startIndex + 12 ..< prefix.startIndex + 16]
+            .reversed()
+            .reduce(0) { $0 << 8 | Int($1) }
     }
 
     enum Encoding: Equatable {
@@ -57,10 +70,13 @@ struct ModelFileSizeLimit {
             return isTextSTL(prefix: prefix, fileBytes: fileBytes) ? .text : .binary
         case "ply":
             return isBinaryPLY(prefix: prefix) ? .binary : .text
-        case "obj":
+        case "obj", "gltf":
             return .text
         default:
-            return isZip ? .archive : .text
+            if isZip { return .archive }
+            // The loader reads any file with the GLB magic as GLB, and any
+            // other content (a .glb holding JSON included) as text.
+            return prefix.starts(with: Array("glTF".utf8)) ? .binary : .text
         }
     }
 

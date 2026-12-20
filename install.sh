@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # install.sh — build, install, and register Filament (a macOS Quick Look app
-# for 3MF/STL/OBJ/PLY files) on this Mac.
+# for 3MF/STL/OBJ/PLY/glTF files) on this Mac.
 #
 # Usage:
 #   ./install.sh                 Build (signed to run locally) and install
@@ -276,7 +276,7 @@ if [ "$PREFER_FILAMENT_STL" != "1" ] && hydra_present && ! hydra_ignored; then
 fi
 cat <<EOF
 ${DIM}
-  • Select a .3mf, .stl, .obj, or .ply file in Finder and press Space for the preview.
+  • Select a .3mf, .stl, .obj, .ply, .glb, or .gltf file in Finder and press Space for the preview.
   • Double-click a file (or open the Filament app) to view it in a window.
   • If Space-bar previews don't appear immediately, log out/in once so Finder
     reloads the Quick Look extensions.

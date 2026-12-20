@@ -7,7 +7,7 @@ public enum FilamentError: Error, CustomStringConvertible {
     case entryTooLarge(path: String, size: Int, limit: Int)
     case unsupportedCompression(method: UInt16)
     case corruptArchive(String)
-    /// A non-3MF mesh format (STL/OBJ/PLY) failed to parse, or the input
+    /// A non-3MF mesh format (STL/OBJ/PLY/glTF) failed to parse, or the input
     /// format could not be determined.
     case malformedMesh(String)
     /// The mesh exceeds a caller-supplied `maxTriangles` budget.

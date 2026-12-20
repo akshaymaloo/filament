@@ -80,7 +80,7 @@ final class LoadFailureMessageTests: XCTestCase {
     func testUnsupportedFormatMessage() {
         let result = LoadFailureMessage.unsupportedFormat(fileName: "notes.txt")
         XCTAssertEqual(result.title, "Couldn’t Open “notes.txt”")
-        XCTAssertEqual(result.detail, "Filament opens 3MF, STL, OBJ, and PLY files.")
+        XCTAssertEqual(result.detail, "Filament opens 3MF, STL, OBJ, PLY, glTF, and GLB files.")
     }
 
     func testCancellationDetection() {

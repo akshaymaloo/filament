@@ -39,6 +39,8 @@
 				<string>public.standard-tesselated-geometry-format</string>
 				<string>public.geometry-definition-format</string>
 				<string>public.polygon-file-format</string>
+				<string>org.khronos.gltf</string>
+				<string>org.khronos.glb</string>
 			</array>
 			<key>QLSupportsSearchableItems</key>
 			<false/>

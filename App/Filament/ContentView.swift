@@ -71,7 +71,7 @@ private struct DropZoneView: View {
                 Image(systemName: "cube.transparent")
                     .font(.system(size: 56, weight: .thin))
                     .foregroundStyle(.secondary)
-                Text("Drop a 3MF, STL, OBJ, or PLY file here")
+                Text("Drop a 3MF, STL, OBJ, PLY, or glTF file here")
                     .font(.title2.weight(.medium))
                 Text("or press ⌘O to open")
                     .font(.body)

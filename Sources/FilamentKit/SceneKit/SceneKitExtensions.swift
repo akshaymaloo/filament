@@ -14,8 +14,10 @@ public extension SCNScene {
 }
 
 public extension TriangleMesh {
-    /// Builds an `SCNGeometry` from this mesh's positions/indices with normals
-    /// that are smooth on curved surfaces and split at sharp edges. Returns `nil` for an empty mesh.
+    /// Builds an `SCNGeometry` from this mesh's positions/indices. Normals
+    /// come from `normals` when the loader set them, and otherwise are smooth
+    /// on curved surfaces and split at sharp edges. Returns `nil` for an
+    /// empty mesh.
     func makeGeometry() -> SCNGeometry? {
         (try? makeGeometry(shouldCancel: nil)) ?? nil
     }
@@ -85,9 +87,15 @@ public extension TriangleMesh {
         }
     }
 
-    /// Assumes `self` has already been sanitized (every index
+    /// Wraps the loader's normals, or else `creasedNormalMesh()`, as SceneKit
+    /// sources. Assumes `self` has already been sanitized (every index
     /// `< positions.count`).
     private func makeCreasedSources(shouldCancel: (() -> Bool)?) throws -> (position: SCNGeometrySource, normal: SCNGeometrySource, indices: [UInt32]) {
+        if let normals, normals.count == positions.count {
+            let positionSource = Self.floatSource(count: positions.count, semantic: .vertex) { positions[$0] }
+            let normalSource = Self.floatSource(count: normals.count, semantic: .normal) { normals[$0] }
+            return (positionSource, normalSource, indices)
+        }
         let creased = try creasedNormalMesh(shouldCancel: shouldCancel)
         let positionSource = Self.floatSource(count: creased.sourceVertices.count, semantic: .vertex) { positions[Int(creased.sourceVertices[$0])] }
         let normalSource = Self.floatSource(count: creased.normals.count, semantic: .normal) { creased.normals[$0] }
@@ -171,7 +179,8 @@ public extension BuildPlate {
 
         let bbox = mesh.boundingBox
         let colorGroups: [(paletteIndex: UInt8, geometry: SCNGeometry)] =
-            (style.useModelColors && !palette.isEmpty) ? try mesh.makeColorGroupedGeometries(shouldCancel: shouldCancel) : []
+            ((style.useModelColors && !palette.isEmpty) || !doubleSidedPaletteIndices.isEmpty)
+                ? try mesh.makeColorGroupedGeometries(shouldCancel: shouldCancel) : []
 
         if !colorGroups.isEmpty {
             // Multi-color path: one SCNGeometry/material per distinct
@@ -180,8 +189,9 @@ public extension BuildPlate {
             let modelNode = SCNNode()
             for (paletteIndex, geometry) in colorGroups {
                 let material = SCNMaterial()
-                let hex = Int(paletteIndex) < palette.count ? palette[Int(paletteIndex)] : nil
+                let hex = style.useModelColors && Int(paletteIndex) < palette.count ? palette[Int(paletteIndex)] : nil
                 material.diffuse.contents = hex.map { parseFilamentColor($0, fallback: style.modelColor) } ?? style.modelColor
+                material.isDoubleSided = doubleSidedPaletteIndices.contains(paletteIndex)
                 material.lightingModel = .physicallyBased
                 material.roughness.contents = 0.55
                 material.metalness.contents = 0.0

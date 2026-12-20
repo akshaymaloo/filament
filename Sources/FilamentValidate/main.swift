@@ -377,7 +377,7 @@ check("ModelFormat(fileExtension: \".obj\") == .obj", ModelFormat(fileExtension:
 check("ModelFormat(fileExtension: \"PLY\") == .ply", ModelFormat(fileExtension: "PLY") == .ply)
 check("ModelFormat(fileExtension: \"3mf\") == .threeMF", ModelFormat(fileExtension: "3mf") == .threeMF)
 check("ModelFormat(fileExtension: \"xyz\") == nil", ModelFormat(fileExtension: "xyz") == nil)
-check("ModelFormat.supportedExtensions == [3mf, stl, obj, ply]", ModelFormat.supportedExtensions == ["3mf", "stl", "obj", "ply"])
+check("ModelFormat.supportedExtensions == [3mf, stl, obj, ply, gltf, glb]", ModelFormat.supportedExtensions == ["3mf", "stl", "obj", "ply", "gltf", "glb"])
 
 // MARK: - ModelLoader.load(url:) extension dispatch
 

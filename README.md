@@ -69,6 +69,16 @@ Filament adds **Finder thumbnails** and **interactive Quick Look previews**
 - **`.stl`** — binary and ASCII.
 - **`.obj`** — Wavefront OBJ.
 - **`.ply`** — ASCII and binary (little/big endian).
+- **`.glb` / `.gltf`** — glTF 2.0 scenes with node transforms, skins and
+  morph targets in their default pose, file normals, and per-material base
+  colors. Textures and vertex colors are not read (those surfaces show in the
+  neutral model color); animation playback and Draco/meshopt-compressed
+  geometry are not supported. The app and Quick Look
+  are sandboxed and can read only the file you open, so a `.gltf` that keeps
+  its buffers in a separate `.bin` file does not load; `.glb` and `.gltf`
+  with embedded data do. On macOS 27, Finder asks Apple's SceneKit thumbnail
+  extension (which claims all `public.3d-content`) for glTF thumbnails, so
+  those icons stay generic; the Space-bar preview and the app use Filament.
 
 <p align="center">
   <img src="docs/images/color-preview.gif" width="45%" alt="Interactive full-color 3MF preview spinning in Filament">
@@ -76,9 +86,10 @@ Filament adds **Finder thumbnails** and **interactive Quick Look previews**
 <p align="center"><sub>Multi-material 3MF models render in their real filament colors.</sub></p>
 
 - **Instant thumbnails.** 3MF uses the slicer-embedded plate image for a
-  near-instant icon; STL/OBJ/PLY are rendered on the fly.
+  near-instant icon; STL/OBJ/PLY/glTF are rendered on the fly.
 - **Full-color multi-material.** Bambu/Orca 3MF models painted with multiple
-  filaments render in their real slicer colors; toggle to a neutral
+  filaments render in their real slicer colors, and glTF parts in their
+  material colors; toggle to a neutral
   monochrome studio look.
 - **Browse all build plates.** Multi-plate 3MF projects get a plate selector.
 - **Model info.** Dimensions (W × D × H mm) and triangle count; print time,
@@ -94,7 +105,7 @@ Filament adds **Finder thumbnails** and **interactive Quick Look previews**
   and `.stl` (skip with `--no-defaults`). For a downloaded build, select a
   file in Finder, press ⌘I and choose **Open with › Filament › Change All**.
   Or use the setup window (Help › Quick Look Setup…): **Make Filament the
-  Default App** does it for 3MF, STL, OBJ, and PLY in one click.
+  Default App** does it for 3MF, STL, OBJ, PLY, glTF, and GLB in one click.
 - **Privacy-friendly & offline.** Everything runs locally — no network, no
   telemetry.
 
@@ -255,7 +266,7 @@ qlmanage -r cache
 pluginkit -m | grep -i filament
 ```
 
-Then select a `.3mf`, `.stl`, `.obj`, or `.ply` file in Finder and press
+Then select a `.3mf`, `.stl`, `.obj`, `.ply`, `.glb`, or `.gltf` file in Finder and press
 **Space** for the preview, or view it in an icon-view window for the
 thumbnail.
 
@@ -295,6 +306,7 @@ commands, project architecture, and the release process.
 - STL/OBJ/PLY use the system-declared types
   `public.standard-tesselated-geometry-format`,
   `public.geometry-definition-format`, and `public.polygon-file-format`.
+- glTF uses the system-declared `org.khronos.gltf` and `org.khronos.glb`.
 
 3MF has no Apple-defined UTI, so other apps (Shapr3D, Bambu Studio, Cadova, …)
 each declare their own identifier for `.3mf`. Launch Services then resolves

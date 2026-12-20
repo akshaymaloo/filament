@@ -60,7 +60,9 @@ final class BundleConfigurationTests: XCTestCase {
         }
         let system = ["stl": "public.standard-tesselated-geometry-format",
                       "obj": "public.geometry-definition-format",
-                      "ply": "public.polygon-file-format"]
+                      "ply": "public.polygon-file-format",
+                      "gltf": "org.khronos.gltf",
+                      "glb": "org.khronos.glb"]
         let types = try appTypes()
         for ext in QuickLookSetup.supportedExtensions {
             if let id = system[ext] { XCTAssertTrue(types.contains(id), ext) } else { XCTAssertTrue(exts.contains(ext), ext) }

@@ -84,6 +84,30 @@ final class ModelFileSizeLimitTests: XCTestCase {
         XCTAssertEqual(ModelFileSizeLimit.encoding(ofExtension: "", prefix: Data([0x50, 0x4B, 0x03, 0x04]), fileBytes: 50_000), .archive)
     }
 
+    func testGLTFJSONIsTextAndGLBIsBinary() {
+        XCTAssertEqual(ModelFileSizeLimit.encoding(ofExtension: "gltf", prefix: Data("{".utf8), fileBytes: 5_000), .text)
+        XCTAssertEqual(ModelFileSizeLimit.encoding(ofExtension: "GLB", prefix: Data("glTF".utf8), fileBytes: 5_000), .binary)
+        XCTAssertEqual(ModelFileSizeLimit.encoding(ofExtension: "glb", prefix: Data("{".utf8), fileBytes: 5_000), .text)
+        XCTAssertEqual(ModelFileSizeLimit.encoding(ofExtension: "", prefix: Data("glTF".utf8), fileBytes: 5_000), .binary)
+    }
+
+    func testGLBJSONChunkGetsTextLimit() throws {
+        func glb(jsonBytes: Int, binBytes: Int) -> Data {
+            var data = Data("glTF".utf8)
+            func u32(_ v: Int) { withUnsafeBytes(of: UInt32(v).littleEndian) { data.append(contentsOf: $0) } }
+            u32(2)
+            u32(12 + 8 + jsonBytes + 8 + binBytes)
+            u32(jsonBytes); u32(0x4E4F_534A); data.append(Data(repeating: 0x20, count: jsonBytes))
+            u32(binBytes); u32(0x004E_4942); data.append(Data(count: binBytes))
+            return data
+        }
+        XCTAssertNoThrow(try limit.check(url: try write(glb(jsonBytes: 800, binBytes: 4_000), name: "bin.glb")))
+        let url = try write(glb(jsonBytes: 2_000, binBytes: 0), name: "json.glb")
+        XCTAssertThrowsError(try limit.check(url: url)) { error in
+            XCTAssertEqual((error as? ModelFileSizeLimit.TooLarge)?.limit, 1_000)
+        }
+    }
+
     func testThumbnailLimitsAreStricterThanPreview() {
         XCTAssertLessThan(ModelFileSizeLimit.thumbnail.maxTextBytes, ModelFileSizeLimit.preview.maxTextBytes)
         XCTAssertLessThan(ModelFileSizeLimit.thumbnail.maxBinaryBytes, ModelFileSizeLimit.preview.maxBinaryBytes)

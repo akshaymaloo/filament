@@ -8,6 +8,14 @@ semantic versioning.
 
 ## [Unreleased]
 
+### Added
+
+- glTF 2.0 support (`.glb` and `.gltf`) in the app and the Quick Look
+  preview: node transforms, skins and morph targets in their default pose,
+  file normals, and per-material base colors with alpha mode and
+  double-sided surfaces. Textured and vertex-colored surfaces show in the
+  neutral model color.
+
 ### Fixed
 
 - Models with sharp edges no longer show streaks, spikes, or rounded-looking

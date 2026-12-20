@@ -168,7 +168,7 @@ struct SetupView: View {
                 .accessibilityHidden(true)
             Text("Welcome to Filament")
                 .font(.system(size: 26, weight: .bold))
-            Text("Preview 3MF, STL, OBJ, and PLY files in Finder with the Space bar. Here’s how to make sure it’s working.")
+            Text("Preview 3MF, STL, OBJ, PLY, glTF, and GLB files in Finder with the Space bar. Here’s how to make sure it’s working.")
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

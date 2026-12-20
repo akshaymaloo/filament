@@ -10,11 +10,16 @@ public struct TriangleMesh {
     /// `nil` means "uncolored" (render with a single neutral material); when
     /// non-nil, its count always equals `triangleCount`.
     public var triangleColorIndices: [UInt8]?
+    /// Unit per-vertex normals chosen by the loader, parallel to `positions`:
+    /// a glTF file's own normals, or flat normals where the file has none.
+    /// `nil` means the renderer derives normals from the geometry.
+    public var normals: [SIMD3<Float>]?
 
-    public init(positions: [SIMD3<Float>] = [], indices: [UInt32] = [], triangleColorIndices: [UInt8]? = nil) {
+    public init(positions: [SIMD3<Float>] = [], indices: [UInt32] = [], triangleColorIndices: [UInt8]? = nil, normals: [SIMD3<Float>]? = nil) {
         self.positions = positions
         self.indices = indices
         self.triangleColorIndices = triangleColorIndices
+        self.normals = normals
     }
 
     public var triangleCount: Int { indices.count / 3 }
@@ -33,6 +38,9 @@ public struct TriangleMesh {
 
     /// Appends another mesh's triangles, re-basing its indices.
     ///
+    /// `normals` survive only when both sides have them (or `self` is empty);
+    /// otherwise the merged mesh falls back to derived normals.
+    ///
     /// `triangleColorIndices` are concatenated when both sides have them; if
     /// only one side has indices, the other side's triangles are padded with
     /// palette index `0` so the merged array's count still matches
@@ -45,6 +53,14 @@ public struct TriangleMesh {
         let base = UInt32(positions.count)
         let selfTriangleCount = triangleCount
         let otherTriangleCount = other.triangleCount
+        let selfWasEmpty = positions.isEmpty
+
+        switch (normals != nil || selfWasEmpty, other.normals) {
+        case (true, let rhs?):
+            if selfWasEmpty { normals = rhs } else { normals!.append(contentsOf: rhs) }
+        default:
+            normals = nil
+        }
 
         positions.append(contentsOf: other.positions)
         indices.reserveCapacity(indices.count + other.indices.count)
@@ -94,7 +110,7 @@ public struct TriangleMesh {
             i += 3
             triangle += 1
         }
-        return TriangleMesh(positions: positions, indices: keptIndices, triangleColorIndices: hasColors ? keptColors : nil)
+        return TriangleMesh(positions: positions, indices: keptIndices, triangleColorIndices: hasColors ? keptColors : nil, normals: normals)
     }
 }
 

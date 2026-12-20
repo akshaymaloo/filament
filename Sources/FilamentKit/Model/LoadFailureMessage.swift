@@ -72,7 +72,7 @@ public struct LoadFailureMessage: Equatable {
     public static func unsupportedFormat(fileName: String? = nil) -> LoadFailureMessage {
         LoadFailureMessage(
             title: title(fileName: fileName, context: .open),
-            detail: "Filament opens 3MF, STL, OBJ, and PLY files."
+            detail: "Filament opens 3MF, STL, OBJ, PLY, glTF, and GLB files."
         )
     }
 
