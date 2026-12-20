@@ -29,6 +29,7 @@ targets:
     platform: macOS
     sources:
       - path: App/Filament
+      - path: Extensions/Shared/EmbeddedThumbnail.swift
     dependencies:
       - package: Filament
         product: FilamentKit
@@ -50,6 +51,7 @@ targets:
     platform: macOS
     sources:
       - path: Extensions/ThumbnailExtension
+      - path: Extensions/Shared
     dependencies:
       - package: Filament
         product: FilamentKit
@@ -65,6 +67,7 @@ targets:
     platform: macOS
     sources:
       - path: Extensions/PreviewExtension
+      - path: Extensions/Shared
     dependencies:
       - package: Filament
         product: FilamentKit
@@ -74,3 +77,22 @@ targets:
         CODE_SIGN_ENTITLEMENTS: Extensions/PreviewExtension/PreviewExtension.entitlements
         PRODUCT_BUNDLE_IDENTIFIER: com.filament3d.Filament.PreviewExtension
         ENABLE_APP_SANDBOX: YES
+
+  # Unit tests for host-side code (app + extensions) that FilamentKit's
+  # SwiftPM tests can't reach. Run: xcodebuild test -scheme FilamentHostTests
+  FilamentHostTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: App/FilamentHostTests
+      - path: Extensions/Shared
+      - path: App/Filament/DocumentModel.swift
+    dependencies:
+      - package: Filament
+        product: FilamentKit
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+    scheme:
+      testTargets:
+        - FilamentHostTests

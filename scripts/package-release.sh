@@ -25,6 +25,9 @@
 # When notarization credentials are present the app and the DMG are
 # notarized and stapled, and Gatekeeper acceptance is verified.
 #
+#   REQUIRE_NOTARIZATION=1  Fail instead of falling back to an ad-hoc or
+#                           unnotarized build (set by release.yml upstream).
+#
 # .github/workflows/release.yml runs this same script.
 
 set -euo pipefail
@@ -68,6 +71,9 @@ elif [ ${#NOTARY_ARGS[@]} -gt 0 ]; then
 else
   MODE="developer-id (not notarized)"
   warn "No notarization credentials: the build will be signed but Gatekeeper will still warn."
+fi
+if [ -n "${REQUIRE_NOTARIZATION:-}" ] && [ "$MODE" != "developer-id + notarized" ]; then
+  die "REQUIRE_NOTARIZATION is set but this would be a $MODE build (need SIGN_IDENTITY and notarization credentials)."
 fi
 
 # Full Xcode (not just Command Line Tools) is needed to build app extensions.

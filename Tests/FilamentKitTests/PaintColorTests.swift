@@ -93,6 +93,29 @@ final class BambuPaintedTrianglesTests: XCTestCase {
         XCTAssertEqual(diffuseColors.count, 1, "useModelColors == false should render a single neutral material")
     }
 
+    func testPaletteHexIsRenderedAsSRGB() throws {
+        let mesh = TriangleMesh(
+            positions: [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            indices: [0, 1, 2, 0, 2, 3],
+            triangleColorIndices: [0, 1]
+        )
+        let plate = BuildPlate(id: 1, name: "p", thumbnail: nil, mesh: mesh, stats: nil, palette: ["#808080", "#FF0000"])
+
+        var colors: [NSColor] = []
+        forEachNode(plate.makeScene().rootNode) { node in
+            guard let geometry = node.geometry, !(geometry is SCNPlane) else { return }
+            for material in geometry.materials {
+                if let color = material.diffuse.contents as? NSColor { colors.append(color) }
+            }
+        }
+        let srgb = try colors.map { try XCTUnwrap($0.usingColorSpace(.sRGB)) }
+        let gray = try XCTUnwrap(srgb.first { abs($0.redComponent - $0.blueComponent) < 0.01 })
+        XCTAssertEqual(gray.redComponent, 128.0 / 255, accuracy: 0.002)
+        let red = try XCTUnwrap(srgb.first { $0.redComponent > 0.9 })
+        XCTAssertEqual(red.greenComponent, 0, accuracy: 0.002)
+        XCTAssertEqual(red.blueComponent, 0, accuracy: 0.002)
+    }
+
     private func forEachNode(_ node: SCNNode, _ body: (SCNNode) -> Void) {
         body(node)
         for child in node.childNodes { forEachNode(child, body) }

@@ -84,6 +84,9 @@ final class DocumentModel: ObservableObject {
     }
 
     func reset() {
+        currentLoadCancellationFlag?.cancel()
+        currentLoadCancellationFlag = nil
+        isLoading = false
         document = nil
         selectedPlateIndex = 0
         failure = nil

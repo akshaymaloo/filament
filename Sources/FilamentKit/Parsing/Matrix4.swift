@@ -26,7 +26,8 @@ public struct Matrix4 {
     )
 
     /// Parses a 3MF `transform` attribute string (12 space-separated floats).
-    /// Returns `.identity` for a missing/empty string.
+    /// Returns `.identity` for a missing/empty/malformed string, including
+    /// one with a NaN or infinite (e.g. overflowing `1e39`) component.
     public static func parse(_ string: String?) -> Matrix4 {
         guard let string, !string.trimmingCharacters(in: .whitespaces).isEmpty else {
             return .identity
@@ -34,7 +35,7 @@ public struct Matrix4 {
         let parts = string.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" })
         guard parts.count == 12 else { return .identity }
         let values = parts.compactMap { Float($0) }
-        guard values.count == 12 else { return .identity }
+        guard values.count == 12, values.allSatisfy(\.isFinite) else { return .identity }
         return Matrix4(
             row0: SIMD3(values[0], values[1], values[2]),
             row1: SIMD3(values[3], values[4], values[5]),

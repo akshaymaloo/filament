@@ -477,42 +477,61 @@ run("object type=support/other excluded from render, solidsupport kept") {
 
 // MARK: - Fix 6: aggregate zip-bomb cap, unlimited-metadata cap, DEFLATE ratio bomb
 
-run("tiny maxTotalUncompressedBytes rejects an otherwise-valid package") {
-    var options = ThreeMFLoader.Options.default
-    options.maxTotalUncompressedBytes = 32
-    let data = FilamentFixtureFactory.minimalCube(deflate: true)
+func throwsCorruptArchive(containing fragment: String, _ body: () throws -> Any?) -> Bool {
     do {
-        _ = try ThreeMFLoader(options: options).load(data: data)
-        check("tiny maxTotalUncompressedBytes: load throws", false)
+        _ = try body()
+        return false
+    } catch FilamentError.corruptArchive(let message) {
+        return message.contains(fragment)
     } catch {
-        check("tiny maxTotalUncompressedBytes: load throws", true)
+        return false
     }
 }
 
-run("tiny maxMetadataBytes rejects a package with metadata configs") {
+func archiveEntrySize(_ path: String, in data: Data) throws -> Int {
+    try ZipArchive(data: data).data(for: path)?.count ?? 0
+}
+
+run("aggregate cap rejects entries that fit individually") {
+    let data = FilamentFixtureFactory.minimalCube(deflate: true)
+    let cap = try archiveEntrySize("_rels/.rels", in: data) + archiveEntrySize("3D/3dmodel.model", in: data) - 1
     var options = ThreeMFLoader.Options.default
-    options.maxMetadataBytes = 8
-    let data = FilamentFixtureFactory.bambuTwoPlates()
+    options.maxTotalUncompressedBytes = cap
     do {
         _ = try ThreeMFLoader(options: options).load(data: data)
-        check("tiny maxMetadataBytes: load throws", false)
+        check("aggregate cap: throws archiveTooLarge", false)
+    } catch FilamentError.archiveTooLarge(let limit) {
+        check("aggregate cap: throws archiveTooLarge(limit: \(cap))", limit == cap)
     } catch {
-        check("tiny maxMetadataBytes: load throws", true)
+        check("aggregate cap: throws archiveTooLarge (got \(error))", false)
+    }
+}
+
+run("maxMetadataBytes rejects Metadata/model_settings.config") {
+    let data = FilamentFixtureFactory.bambuTwoPlates()
+    // `_rels/.rels` shares this cap and is read first; size the cap so it passes.
+    let cap = try archiveEntrySize("_rels/.rels", in: data)
+    var options = ThreeMFLoader.Options.default
+    options.maxMetadataBytes = cap
+    do {
+        _ = try ThreeMFLoader(options: options).load(data: data)
+        check("metadata cap: throws entryTooLarge", false)
+    } catch FilamentError.entryTooLarge(let path, _, let limit) {
+        check("metadata cap: entryTooLarge for model_settings.config", path == "Metadata/model_settings.config" && limit == cap)
+    } catch {
+        check("metadata cap: throws entryTooLarge (got \(error))", false)
     }
 }
 
 run("DEFLATE entry with a lying (implausible-ratio) declared size is rejected") {
     var options = ThreeMFLoader.Options.default
-    // Raise the per-part cap well above the claimed size so the ratio check
-    // (not the plain size-limit check) is what fires.
+    // Lift the per-part and aggregate caps so only the ratio check can fire.
     options.maxModelPartBytes = 2 * 1024 * 1024 * 1024
+    options.maxTotalUncompressedBytes = .max
     let data = FilamentFixtureFactory.lyingHeaderEntry(claimedUncompressedBytes: 1024 * 1024 * 1024)
-    do {
-        _ = try ThreeMFLoader(options: options).load(data: data)
-        check("lyingHeaderEntry: load throws before over-allocating", false)
-    } catch {
-        check("lyingHeaderEntry: load throws before over-allocating", true)
-    }
+    check("lyingHeaderEntry: corruptArchive(implausible compression ratio)", throwsCorruptArchive(containing: "implausible compression ratio") {
+        try ThreeMFLoader(options: options).load(data: data)
+    })
 }
 
 // MARK: - Fix 3: triangle budget / cancellation
@@ -638,6 +657,98 @@ run("component fan-out bomb is bounded") {
     }
     let small = try? ThreeMFLoader().load(data: FilamentFixtureFactory.componentFanOut(depth: 2, fanOut: 3))
     check("fan-out 3x3 cubes: 108 triangles", small?.plates.first?.mesh.triangleCount == 108)
+}
+
+// MARK: - ZIP64 fields near Int.max throw corruptArchive instead of trapping
+
+run("ZIP64 extra field values near Int.max are rejected") {
+    let path = FilamentFixtureFactory.craftedEntryPath
+    let cases: [(FilamentFixtureFactory.Zip64Field, String)] = [
+        (.compressedSize, "slice out of bounds"),
+        (.uncompressedSize, "slice out of bounds"),
+        (.localHeaderOffset, "local header offset out of range"),
+    ]
+    for (field, fragment) in cases {
+        let zip = try ZipArchive(data: FilamentFixtureFactory.zip64ExtraFieldEntry(field))
+        check("zip64 extra \(field): corruptArchive(\(fragment))", throwsCorruptArchive(containing: fragment) { try zip.data(for: path) })
+    }
+}
+
+run("ZIP64 EOCD values beyond Int.max are rejected") {
+    let huge: UInt64 = 1 << 63
+    let field = "zip64 EOCD field exceeds addressable size"
+    check("zip64 EOCD entry count 2^63", throwsCorruptArchive(containing: field) { try ZipArchive(data: FilamentFixtureFactory.zip64EOCDArchive(entryCount: huge)) })
+    check("zip64 EOCD directory size 2^63", throwsCorruptArchive(containing: field) { try ZipArchive(data: FilamentFixtureFactory.zip64EOCDArchive(directorySize: huge)) })
+    check("zip64 EOCD directory offset 2^63", throwsCorruptArchive(containing: field) { try ZipArchive(data: FilamentFixtureFactory.zip64EOCDArchive(directoryOffset: huge)) })
+    check("zip64 locator record offset 2^63", throwsCorruptArchive(containing: "invalid zip64 EOCD offset") { try ZipArchive(data: FilamentFixtureFactory.zip64EOCDArchive(zip64RecordOffset: huge)) })
+    check("zip64 EOCD entry count Int.max", throwsCorruptArchive(containing: "bad central directory signature") { try ZipArchive(data: FilamentFixtureFactory.zip64EOCDArchive(entryCount: UInt64(Int.max))) })
+    let clamped = try ZipArchive(data: FilamentFixtureFactory.zip64EOCDArchive(directorySize: UInt64(Int.max)))
+    let clampedEntry = try clamped.data(for: FilamentFixtureFactory.craftedEntryPath)
+    check("zip64 EOCD directory size Int.max: clamped, entry still reads", clampedEntry == FilamentFixtureFactory.craftedEntryContent)
+}
+
+// MARK: - DEFLATE end-of-stream and CRC-32 are verified
+
+run("DEFLATE stream longer than its declared size is rejected") {
+    let content = Data(String(repeating: "<vertex x=\"1\" y=\"2\" z=\"3\"/>", count: 50).utf8)
+    let declared = content.count / 3
+    var writer = ZipWriter()
+    writer.addEntry(path: "file.txt", data: content, method: .deflate, declaredUncompressedSizeOverride: declared)
+    let data = FilamentFixtureFactory.replacingCentralCRC(of: "file.txt", in: writer.finalize(), with: CRC32.checksum(content.prefix(declared)))
+    let zip = try ZipArchive(data: data)
+    check("declared size < real inflated size: corruptArchive(size mismatch)", throwsCorruptArchive(containing: "DEFLATE decode size mismatch") { try zip.data(for: "file.txt") })
+}
+
+run("entries with a wrong CRC-32 are rejected") {
+    for method in [ZipWriter.Method.store, .deflate] {
+        var writer = ZipWriter()
+        writer.addEntry(path: "file.txt", data: Data("checksummed payload".utf8), method: method)
+        let data = FilamentFixtureFactory.replacingCentralCRC(of: "file.txt", in: writer.finalize(), with: 0xDEAD_BEEF)
+        let zip = try ZipArchive(data: data)
+        check("CRC 0xDEADBEEF (\(method)): corruptArchive(CRC-32 mismatch)", throwsCorruptArchive(containing: "CRC-32 mismatch") { try zip.data(for: "file.txt") })
+    }
+}
+
+run("hostile inputs: bounded, finite, no crash") {
+    func allFinite(_ mesh: TriangleMesh?) -> Bool {
+        guard let mesh, !mesh.positions.isEmpty else { return false }
+        return mesh.positions.allSatisfy { $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }
+    }
+    let intMinExtruder = try ThreeMFLoader().load(data: HostileFixtures.objectWithExtruder("-9223372036854775808"))
+    check("extruder Int.min: palette index 0", intMinExtruder.plates.first?.mesh.triangleColorIndices == [0])
+    let leaf = try ThreeMFLoader().load(data: HostileFixtures.componentObjectWithExtruders(objectExtruder: 3, partExtruder: nil))
+    check("external-part component: uses root object extruder", leaf.plates.first?.mesh.triangleColorIndices == [2])
+    let plates = try ThreeMFLoader().load(data: HostileFixtures.duplicatePlateIds())
+    check("duplicate plater_id: renumbered to [1,2,3]", plates.plates.map { $0.id } == [1, 2, 3])
+    let amplified = try ThreeMFLoader().load(data: HostileFixtures.plateAmplification(triangles: 10, instances: 5_000))
+    check("object listed 5000x on a plate: counted once", amplified.plates.first?.mesh.triangleCount == 10)
+    let vertices = try ThreeMFLoader().load(data: HostileFixtures.vertexAmplification(vertices: 20_000, instances: 2_000))
+    check("unreferenced vertices not copied per instance", vertices.plates.first?.mesh.positions.count == 6_000)
+    let chain = try ThreeMFLoader().load(data: HostileFixtures.componentChain(length: 50_000))
+    check("50k-deep component chain: resolves", chain.plates.first?.mesh.triangleCount == 1)
+    let inf = try ThreeMFLoader().load(data: HostileFixtures.itemWithTransform("1e39 0 0 0 1 0 0 0 1 0 0 0"))
+    check("1e39 transform: finite mesh", allFinite(inf.plates.first?.mesh))
+    let asciiSTL = try STLParser.parse(data: HostileFixtures.nonFiniteASCIISTL)
+    let binarySTL = try STLParser.parse(data: HostileFixtures.nonFiniteBinarySTL)
+    let obj = try OBJParser.parse(data: HostileFixtures.nonFiniteOBJ)
+    let ply = try PLYParser.parse(data: HostileFixtures.nonFinitePLY)
+    check("NaN/inf ASCII STL: finite mesh", allFinite(asciiSTL))
+    check("NaN/inf binary STL: finite mesh", allFinite(binarySTL))
+    check("NaN/inf OBJ: finite mesh", allFinite(obj))
+    check("NaN/1e39 PLY: finite mesh", allFinite(ply))
+    let emptyElements = try PLYParser.parse(data: HostileFixtures.plyEmptyElements)
+    check("PLY 400 empty 50M-instance elements: empty mesh", emptyElements.isEmpty)
+    let crlfOBJ = try OBJParser.parse(data: HostileFixtures.crlf(FilamentFixtureFactory.objCube()))
+    check("CRLF OBJ: 12 triangles", crlfOBJ.triangleCount == 12)
+    let crlfPLY = try PLYParser.parse(data: HostileFixtures.crlf(FilamentFixtureFactory.plyBinaryLECube(), headerOnly: true))
+    check("CRLF binary PLY: 12 triangles", crlfPLY.triangleCount == 12)
+    let capped = ModelLoader(options: ThreeMFLoader.Options(maxTextMeshBytes: 100))
+    do {
+        _ = try capped.load(data: FilamentFixtureFactory.objCube(), format: .obj, name: "x")
+        check("maxTextMeshBytes: oversized OBJ throws inputTooLarge", false)
+    } catch FilamentError.inputTooLarge {
+        check("maxTextMeshBytes: oversized OBJ throws inputTooLarge", true)
+    }
 }
 
 print("========================================")

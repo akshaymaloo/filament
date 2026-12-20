@@ -28,6 +28,9 @@ public struct ThreeMFLoader {
         /// `Metadata/project_settings.config`, `Metadata/plate_N.json`),
         /// which previously had no size limit at all.
         public var maxMetadataBytes: Int
+        /// Cap on the size of a text mesh file (ASCII STL, OBJ, ASCII PLY),
+        /// checked before tokenizing. `nil` means unlimited. Not used for 3MF.
+        public var maxTextMeshBytes: Int?
 
         public init(
             parseMesh: Bool = true,
@@ -37,7 +40,8 @@ public struct ThreeMFLoader {
             maxTriangles: Int? = nil,
             shouldCancel: (() -> Bool)? = nil,
             maxTotalUncompressedBytes: Int = 1024 * 1024 * 1024,
-            maxMetadataBytes: Int = 64 * 1024 * 1024
+            maxMetadataBytes: Int = 64 * 1024 * 1024,
+            maxTextMeshBytes: Int? = nil
         ) {
             self.parseMesh = parseMesh
             self.parsePlates = parsePlates
@@ -47,6 +51,7 @@ public struct ThreeMFLoader {
             self.shouldCancel = shouldCancel
             self.maxTotalUncompressedBytes = maxTotalUncompressedBytes
             self.maxMetadataBytes = maxMetadataBytes
+            self.maxTextMeshBytes = maxTextMeshBytes
         }
 
         public static var `default`: Options { Options() }
@@ -77,26 +82,34 @@ public struct ThreeMFLoader {
 
         var plateAssignments: [BambuPlateAssignment] = []
         var objectExtruder: [Int: Int] = [:]
+        var partExtruder: [Int: [Int: Int]] = [:]
         if options.parsePlates, let settingsData = try zip.dataCaseInsensitive(for: "Metadata/model_settings.config", sizeLimit: options.maxMetadataBytes) {
             if let parsed = try? BambuModelSettingsParser.parse(data: settingsData) {
                 plateAssignments = parsed.plates
                 objectExtruder = parsed.objectExtruder
+                partExtruder = parsed.partExtruder
             }
         }
 
         // Production Extension packages keep object geometry in separate
         // model parts, referenced from `<component p:path="...">`. Lazily
         // parse and cache those external parts as the resolver requests them.
+        // Missing parts are cached too: a component graph can reference one
+        // up to `MeshResolver.maxComponentVisits` times.
+        let entries = EntryIndex(zip: zip)
         var partCache: [String: [Int: ObjectDefinition]] = [:]
         let provider: MeshResolver.PartProvider = { partPath in
             guard let partPath else { return model.objects } // root part
             if let cached = partCache[partPath] { return cached }
-            guard let partData = try zip.dataCaseInsensitive(for: partPath, sizeLimit: options.maxModelPartBytes) else { return [:] }
+            guard let partData = try entries.data(for: partPath, sizeLimit: options.maxModelPartBytes) else {
+                partCache[partPath] = [:]
+                return [:]
+            }
             let parsed = try ModelXMLParser.parse(data: partData, parseMesh: options.parseMesh, maxTriangles: options.maxTriangles, shouldCancel: options.shouldCancel)
             partCache[partPath] = parsed.objects
             return parsed.objects
         }
-        let resolvedItems = try MeshResolver.resolveBuildItems(buildItems: model.buildItems, provider: provider, objectExtruder: objectExtruder, maxTriangles: options.maxTriangles, shouldCancel: options.shouldCancel)
+        let resolvedItems = try MeshResolver.resolveBuildItems(buildItems: model.buildItems, provider: provider, objectExtruder: objectExtruder, partExtruder: partExtruder, maxTriangles: options.maxTriangles, shouldCancel: options.shouldCancel)
 
         let packageThumbnail = try loadPackageThumbnail(zip: zip)
 
@@ -114,7 +127,7 @@ public struct ThreeMFLoader {
             plates = try buildBambuPlates(
                 assignments: plateAssignments,
                 resolvedItems: resolvedItems,
-                zip: zip,
+                entries: entries,
                 projectColors: projectColors,
                 projectTypes: projectTypes,
                 palette: palette
@@ -153,6 +166,28 @@ public struct ThreeMFLoader {
 
     // MARK: - Internals
 
+    /// Case-insensitive entry lookup with the lowercased path table built
+    /// once, for lookups repeated per plate or per external part.
+    struct EntryIndex {
+        let zip: ZipArchive
+        private let pathByLowercased: [String: String]
+
+        init(zip: ZipArchive) {
+            self.zip = zip
+            var index: [String: String] = [:]
+            for path in zip.entryPaths where index[path.lowercased()] == nil {
+                index[path.lowercased()] = path
+            }
+            pathByLowercased = index
+        }
+
+        func data(for path: String, sizeLimit: Int) throws -> Data? {
+            if let data = try zip.data(for: path, sizeLimit: sizeLimit) { return data }
+            guard let match = pathByLowercased[path.lowercased()] else { return nil }
+            return try zip.data(for: match, sizeLimit: sizeLimit)
+        }
+    }
+
     private func resolveModelPartPath(in zip: ZipArchive) throws -> String {
         if let relsData = try zip.data(for: "_rels/.rels", sizeLimit: options.maxMetadataBytes),
            let rels = try? OPCRelationships.parse(data: relsData),
@@ -183,7 +218,7 @@ public struct ThreeMFLoader {
     private func buildImplicitPlate(resolvedItems: [(objectId: Int, mesh: TriangleMesh)], zip: ZipArchive, packageThumbnail: Data?, palette: [String]) throws -> BuildPlate {
         var mesh = TriangleMesh()
         for item in resolvedItems {
-            mesh.append(item.mesh)
+            try mesh.append(item.mesh)
         }
         mesh = Self.finalizeMesh(mesh, hasPalette: !palette.isEmpty)
         let thumbnail = try zip.dataCaseInsensitive(for: "Metadata/plate_1.png", sizeLimit: options.maxThumbnailBytes) ?? packageThumbnail
@@ -197,35 +232,42 @@ public struct ThreeMFLoader {
     private func buildBambuPlates(
         assignments: [BambuPlateAssignment],
         resolvedItems: [(objectId: Int, mesh: TriangleMesh)],
-        zip: ZipArchive,
+        entries: EntryIndex,
         projectColors: [String]?,
         projectTypes: [String]?,
         palette: [String]
     ) throws -> [BuildPlate] {
         var meshByObjectId: [Int: TriangleMesh] = [:]
         for item in resolvedItems {
-            if var existing = meshByObjectId[item.objectId] {
-                existing.append(item.mesh)
-                meshByObjectId[item.objectId] = existing
-            } else {
-                meshByObjectId[item.objectId] = item.mesh
-            }
+            try meshByObjectId[item.objectId, default: TriangleMesh()].append(item.mesh)
         }
 
+        // Plates copy resolved geometry, so a config listing one object on
+        // many plates could multiply it past every resolution budget.
+        let triangleLimit = options.maxTriangles ?? MeshResolver.absoluteTriangleCeiling
+        var plateTriangles = 0
+        var pollCounter = 0
         var plates: [BuildPlate] = []
         for assignment in assignments {
             var mesh = TriangleMesh()
             for objectId in assignment.objectIds {
-                if let objMesh = meshByObjectId[objectId] {
-                    mesh.append(objMesh)
+                pollCounter += 1
+                if pollCounter & 0xFF == 0, let shouldCancel = options.shouldCancel, shouldCancel() {
+                    throw FilamentError.cancelled
                 }
+                guard let objMesh = meshByObjectId[objectId] else { continue }
+                plateTriangles += objMesh.triangleCount
+                guard plateTriangles <= triangleLimit else {
+                    throw FilamentError.meshTooLarge(triangles: plateTriangles, limit: triangleLimit)
+                }
+                try mesh.append(objMesh)
             }
             mesh = Self.finalizeMesh(mesh, hasPalette: !palette.isEmpty)
 
-            let thumbnail = try zip.dataCaseInsensitive(for: "Metadata/plate_\(assignment.id).png", sizeLimit: options.maxThumbnailBytes)
+            let thumbnail = try entries.data(for: "Metadata/plate_\(assignment.id).png", sizeLimit: options.maxThumbnailBytes)
 
             var stats: PlateStats? = nil
-            if let statsData = try zip.dataCaseInsensitive(for: "Metadata/plate_\(assignment.id).json", sizeLimit: options.maxMetadataBytes) {
+            if let statsData = try entries.data(for: "Metadata/plate_\(assignment.id).json", sizeLimit: options.maxMetadataBytes) {
                 stats = BambuPlateStatsParser.parseStats(json: statsData, colors: projectColors, types: projectTypes)
             }
 

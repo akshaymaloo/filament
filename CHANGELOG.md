@@ -8,6 +8,47 @@ semantic versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- Models with sharp edges no longer show streaks, spikes, or rounded-looking
+  edges: vertex normals are split only along edges sharper than 25° and weighted by
+  face angle, so long thin CAD triangles no longer bend the shading.
+- Filament colors are rendered as sRGB, the color space of the hex values in
+  the file. A mid gray `#808080` used to render at about 57% instead of 50%,
+  and pure red picked up some green.
+- Crafted 3MF/ZIP files can no longer crash or exhaust memory in the app or
+  the Quick Look extensions: ZIP64 fields near `Int.max`, out-of-range
+  extruder numbers, plates that list one object thousands of times, objects
+  with many unused vertices, and long component chains (which overflowed the
+  512 KB stack of Quick Look threads) are all handled.
+- ZIP entries are checked against their CRC-32, and a DEFLATE stream that
+  inflates past its declared size is rejected instead of silently truncated.
+- OBJ and PLY files with Windows (CRLF) line endings load, also without an
+  extension.
+- Component-based 3MF objects (Bambu Studio multi-part layout) get the
+  filament colour of their top-level object; a `<part>` extruder no longer
+  overrides the object's.
+- PLY headers with property-less elements no longer make the parser loop;
+  NaN/infinite coordinates and transforms no longer blank the preview.
+- Duplicate plate ids no longer break plate switching.
+- Closing a file while it loads no longer brings it back; a cancelled Quick
+  Look request can no longer replace the newer preview.
+- "Make Filament the Default App" checks and claims the type Finder actually
+  resolves for `.3mf`.
+
+### Changed
+
+- ASCII STL, OBJ and ASCII PLY are tokenized in place instead of being
+  decoded into a `String` first; new `maxTextMeshBytes` load option.
+- Quick Look builds scenes off the main thread, keeps size limits per file
+  type, and decodes embedded thumbnails with a pixel budget.
+- `install-release.sh` verifies the code signature, Gatekeeper assessment and
+  Developer ID team before installing; both installers stage the new app
+  before replacing the old one.
+- Release workflow: tag input validated and passed via `env`, checkout pinned
+  to `refs/tags/…`, no `--clobber` on published releases, signing required on
+  the upstream repo, signing secrets moved to a `release` environment.
+
 ## [0.4.1] - 2026-10-24
 
 ### Added
