@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # install.sh — build, install, and register Filament (a macOS Quick Look app
-# for 3MF/STL/OBJ/PLY files) on this Mac.
+# for 3MF/STL/OBJ/PLY/glTF files) on this Mac.
 #
 # Usage:
 #   ./install.sh                 Build (signed to run locally) and install
@@ -25,6 +25,7 @@ REPO_ROOT="$SCRIPT_DIR"
 BUILD_DIR="$REPO_ROOT/build"
 APP_NAME="Filament.app"
 INSTALL_DIR="$HOME/Applications"
+EXTENSION_IDS=(com.filament3d.Filament.ThumbnailExtension com.filament3d.Filament.PreviewExtension)
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister"
 
 # --- pretty output -----------------------------------------------------------
@@ -50,6 +51,11 @@ HYDRA_ID="com.apple.HydraQLPreviewExtension"
 # Capture pluginkit output before grepping: with `set -o pipefail`, piping it
 # into `grep -q` can SIGPIPE pluginkit and report a false failure.
 plugin_list() { pluginkit "$@" 2>/dev/null || true; }
+extension_registered() {
+  local out
+  out="$(plugin_list -m -i "$1")"
+  [[ "$out" == *"$1("* ]]
+}
 hydra_present() { [ -n "$(plugin_list -mA -i "$HYDRA_ID")" ]; }
 hydra_ignored() {
   local state
@@ -180,8 +186,21 @@ APP_SRC="$BUILD_DIR/Build/Products/Release/$APP_NAME"
 step "Installing to $INSTALL_DIR"
 mkdir -p "$INSTALL_DIR"
 osascript -e 'tell application "Filament" to quit' >/dev/null 2>&1 || true
-rm -rf "$INSTALL_DIR/$APP_NAME"
-cp -R "$APP_SRC" "$INSTALL_DIR/"
+# Copy next to the destination first, so a failed copy leaves the installed
+# version in place.
+STAGING="$INSTALL_DIR/$APP_NAME.installing"
+BACKUP="$INSTALL_DIR/$APP_NAME.previous"
+rm -rf "$STAGING" "$BACKUP"
+ditto "$APP_SRC" "$STAGING" || { rm -rf "$STAGING"; die "Could not copy $APP_NAME into $INSTALL_DIR"; }
+if [ -e "$INSTALL_DIR/$APP_NAME" ]; then
+  mv "$INSTALL_DIR/$APP_NAME" "$BACKUP" || { rm -rf "$STAGING"; die "Could not replace $INSTALL_DIR/$APP_NAME"; }
+fi
+if ! mv "$STAGING" "$INSTALL_DIR/$APP_NAME"; then
+  [ -e "$BACKUP" ] && mv "$BACKUP" "$INSTALL_DIR/$APP_NAME"
+  rm -rf "$STAGING"
+  die "Could not install $INSTALL_DIR/$APP_NAME"
+fi
+rm -rf "$BACKUP"
 info "Installed $INSTALL_DIR/$APP_NAME"
 
 # --- 5. register + reset Quick Look -----------------------------------------
@@ -215,13 +234,21 @@ step "Verifying"
 registered=""
 filament_plugins=""
 for _ in 1 2 3 4 5 6 7 8; do
-  filament_plugins="$(plugin_list -m | grep -i "filament" || true)"
-  if [ -n "$filament_plugins" ]; then registered=1; break; fi
+  filament_plugins=""
+  registered=1
+  for id in "${EXTENSION_IDS[@]}"; do
+    if extension_registered "$id"; then
+      filament_plugins+="$id"$'\n'
+    else
+      registered=""
+    fi
+  done
+  if [ -n "$registered" ]; then break; fi
   sleep 2
 done
 if [ -n "$registered" ]; then
   info "Quick Look extensions are registered:"
-  printf '%s\n' "$filament_plugins" | sed 's/^/      /'
+  printf '%s' "$filament_plugins" | sed 's/^/      /'
 else
   warn "Extensions not listed yet — they may take a moment. Try re-running, or log out/in once."
 fi
@@ -249,7 +276,7 @@ if [ "$PREFER_FILAMENT_STL" != "1" ] && hydra_present && ! hydra_ignored; then
 fi
 cat <<EOF
 ${DIM}
-  • Select a .3mf, .stl, .obj, or .ply file in Finder and press Space for the preview.
+  • Select a .3mf, .stl, .obj, .ply, .glb, or .gltf file in Finder and press Space for the preview.
   • Double-click a file (or open the Filament app) to view it in a window.
   • If Space-bar previews don't appear immediately, log out/in once so Finder
     reloads the Quick Look extensions.

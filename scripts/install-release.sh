@@ -27,6 +27,9 @@ main() {
   # Overridable for local testing (e.g. against a `python3 -m http.server`);
   # end users never need to set this.
   local BASE_URL="${FILAMENT_RELEASE_BASE_URL:-https://github.com/akshaymaloo/filament/releases}"
+  # Apple Developer team that signs and notarizes official releases.
+  local TEAM_ID="LDC68P74EM"
+  local EXTENSION_IDS=(com.filament3d.Filament.ThumbnailExtension com.filament3d.Filament.PreviewExtension)
 
   if [ -t 1 ]; then
     BOLD=$'\033[1m'; GREEN=$'\033[32m'; YELLOW=$'\033[33m'; RED=$'\033[31m'; DIM=$'\033[2m'; RESET=$'\033[0m'
@@ -41,6 +44,11 @@ main() {
   # --- Apple's built-in 3D Quick Look (Hydra) — mirrors install.sh ---------
   local HYDRA_ID="com.apple.HydraQLPreviewExtension"
   plugin_list() { pluginkit "$@" 2>/dev/null || true; }
+  extension_registered() {
+    local out
+    out="$(plugin_list -m -i "$1")"
+    [[ "$out" == *"$1("* ]]
+  }
   hydra_present() { [ -n "$(plugin_list -mA -i "$HYDRA_ID")" ]; }
   hydra_ignored() {
     local state
@@ -67,6 +75,47 @@ main() {
     fi
   }
 
+  # Success means: valid, strictly verified signature over the whole bundle,
+  # accepted by Gatekeeper (Developer ID + notarization), and signed by the
+  # release team rather than any other Developer ID holder.
+  verify_signature() {
+    local app="$1" team
+    codesign --verify --deep --strict "$app" 2>/dev/null || return 1
+    spctl --assess --type execute "$app" 2>/dev/null || return 1
+    team="$(codesign -dv "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+    [ "$team" = "$TEAM_ID" ]
+  }
+
+  # version_before A B: true when X.Y.Z version A sorts before B.
+  version_before() {
+    local a b i
+    IFS=. read -r -a a <<<"$1"
+    IFS=. read -r -a b <<<"$2"
+    for i in 0 1 2; do
+      if [ "$((10#${a[i]}))" -lt "$((10#${b[i]}))" ]; then return 0; fi
+      if [ "$((10#${a[i]}))" -gt "$((10#${b[i]}))" ]; then return 1; fi
+    done
+    return 1
+  }
+
+  # Copies the new app next to the destination first, so a failed copy
+  # leaves the installed version in place.
+  replace_app() {
+    local src="$1" dest="$2"
+    local staging="$dest.installing" backup="$dest.previous"
+    rm -rf "$staging" "$backup"
+    ditto "$src" "$staging" || { rm -rf "$staging"; die "Could not copy $APP_NAME into $(dirname "$dest")"; }
+    if [ -e "$dest" ]; then
+      mv "$dest" "$backup" || { rm -rf "$staging"; die "Could not replace $dest"; }
+    fi
+    if ! mv "$staging" "$dest"; then
+      [ -e "$backup" ] && mv "$backup" "$dest"
+      rm -rf "$staging"
+      die "Could not install $dest"
+    fi
+    rm -rf "$backup"
+  }
+
   # --- option parsing --------------------------------------------------------
   local MODE=install
   local VERSION=""
@@ -75,7 +124,9 @@ main() {
     case "$1" in
       --version)
         [ $# -ge 2 ] || die "--version requires an argument, e.g. --version 0.3.0"
-        VERSION="$2"; shift 2 ;;
+        VERSION="${2#v}"
+        [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--version must look like X.Y.Z (got $2)"
+        shift 2 ;;
       --uninstall) MODE=uninstall; shift ;;
       --prefer-filament-stl) PREFER_FILAMENT_STL=1; shift ;;
       --restore-apple-stl) MODE=restore-stl; shift ;;
@@ -156,14 +207,25 @@ main() {
   ditto -x -k "$TMP_DIR/Filament.zip" "$TMP_DIR"
   [ -d "$TMP_DIR/$APP_NAME" ] || die "Filament.zip did not contain $APP_NAME"
 
+  # The checksum comes from the same release as the zip, so it only catches
+  # corruption; the publisher is established by the code signature.
+  step "Verifying signature"
+  local staged="$TMP_DIR/$APP_NAME"
+  if verify_signature "$staged"; then
+    info "Signed by the Filament developer (team $TEAM_ID) and notarized by Apple"
+  elif [ -n "$VERSION" ] && version_before "$VERSION" 0.4.0; then
+    warn "Filament $VERSION predates signed releases; installing it unsigned."
+  else
+    die "Filament.app is not signed by team $TEAM_ID or not notarized — refusing to install."
+  fi
+
   # --- 3. install ----------------------------------------------------------
   step "Installing to $INSTALL_DIR"
   mkdir -p "$INSTALL_DIR"
   osascript -e 'tell application "Filament" to quit' >/dev/null 2>&1 || true
-  rm -rf "$INSTALL_DIR/$APP_NAME"
-  ditto "$TMP_DIR/$APP_NAME" "$INSTALL_DIR/$APP_NAME"
-  # Releases before v0.4.0 are ad-hoc signed (not notarized), so drop the
-  # quarantine flag the user would otherwise have to clear by hand.
+  replace_app "$staged" "$INSTALL_DIR/$APP_NAME"
+  # curl doesn't quarantine downloads; Gatekeeper's checks were run above, so
+  # make sure a quarantine flag from elsewhere doesn't prompt again.
   xattr -dr com.apple.quarantine "$INSTALL_DIR/$APP_NAME" 2>/dev/null || true
   info "Installed $INSTALL_DIR/$APP_NAME"
   if [ -d "/Applications/$APP_NAME" ]; then
@@ -196,15 +258,23 @@ main() {
 
   # --- 5. verify -------------------------------------------------------------
   step "Verifying"
-  local registered="" filament_plugins=""
+  local registered="" filament_plugins="" id
   for _ in 1 2 3 4 5 6 7 8; do
-    filament_plugins="$(plugin_list -m | grep -i "filament" || true)"
-    if [ -n "$filament_plugins" ]; then registered=1; break; fi
+    filament_plugins=""
+    registered=1
+    for id in "${EXTENSION_IDS[@]}"; do
+      if extension_registered "$id"; then
+        filament_plugins+="$id"$'\n'
+      else
+        registered=""
+      fi
+    done
+    if [ -n "$registered" ]; then break; fi
     sleep 2
   done
   if [ -n "$registered" ]; then
     info "Quick Look extensions are registered:"
-    printf '%s\n' "$filament_plugins" | sed 's/^/      /'
+    printf '%s' "$filament_plugins" | sed 's/^/      /'
   else
     warn "Extensions not listed yet — they may take a moment. Try re-running, or log out/in once."
   fi

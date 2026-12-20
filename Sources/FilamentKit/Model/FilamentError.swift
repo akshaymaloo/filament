@@ -7,7 +7,7 @@ public enum FilamentError: Error, CustomStringConvertible {
     case entryTooLarge(path: String, size: Int, limit: Int)
     case unsupportedCompression(method: UInt16)
     case corruptArchive(String)
-    /// A non-3MF mesh format (STL/OBJ/PLY) failed to parse, or the input
+    /// A non-3MF mesh format (STL/OBJ/PLY/glTF) failed to parse, or the input
     /// format could not be determined.
     case malformedMesh(String)
     /// The mesh exceeds a caller-supplied `maxTriangles` budget.
@@ -17,6 +17,9 @@ public enum FilamentError: Error, CustomStringConvertible {
     /// The sum of every extracted (uncompressed) entry in the archive
     /// exceeded a caller-supplied `maxTotalUncompressedBytes` budget.
     case archiveTooLarge(limit: Int)
+    /// A text mesh file (ASCII STL, OBJ, ASCII PLY) is larger than the
+    /// caller-supplied `maxTextMeshBytes`.
+    case inputTooLarge(bytes: Int, limit: Int)
 
     public var description: String {
         switch self {
@@ -40,6 +43,8 @@ public enum FilamentError: Error, CustomStringConvertible {
             return "Loading was cancelled."
         case .archiveTooLarge(let limit):
             return "Archive's total uncompressed content exceeds the size limit (\(limit) bytes)."
+        case .inputTooLarge(let bytes, let limit):
+            return "Text mesh file is too large (\(bytes) bytes, limit \(limit))."
         }
     }
 }

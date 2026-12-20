@@ -361,13 +361,36 @@ final class ModelXMLParser {
                 // index >= vertices.count; that must never reach the
                 // renderer, so filter here (parallel with paint states).
                 let sanitized = Self.sanitizedTriangleData(vertexCount: currentVertices.count, indices: currentIndices, paintStates: currentPaintStates)
-                objects[id] = .mesh(TriangleMesh(positions: currentVertices, indices: sanitized.indices), paintStates: sanitized.paintStates)
+                let mesh = Self.compacted(TriangleMesh(positions: currentVertices, indices: sanitized.indices))
+                objects[id] = .mesh(mesh, paintStates: sanitized.paintStates)
             }
             currentObjectId = nil
             currentObjectType = nil
         default:
             break
         }
+    }
+
+    /// Drops vertices no triangle references when there are more vertices
+    /// than triangle corners. Resolution copies every vertex per object
+    /// instance but only charges triangles to the budget, so this keeps the
+    /// vertex work bounded by `3 * triangles`.
+    static func compacted(_ mesh: TriangleMesh) -> TriangleMesh {
+        guard mesh.positions.count > mesh.indices.count else { return mesh }
+        var remap = [UInt32](repeating: .max, count: mesh.positions.count)
+        var positions: [SIMD3<Float>] = []
+        positions.reserveCapacity(mesh.indices.count)
+        var indices: [UInt32] = []
+        indices.reserveCapacity(mesh.indices.count)
+        for index in mesh.indices {
+            let old = Int(index)
+            if remap[old] == .max {
+                remap[old] = UInt32(positions.count)
+                positions.append(mesh.positions[old])
+            }
+            indices.append(remap[old])
+        }
+        return TriangleMesh(positions: positions, indices: indices, triangleColorIndices: mesh.triangleColorIndices)
     }
 
     /// Drops triangles whose v1/v2/v3 is out of range for `vertexCount`,

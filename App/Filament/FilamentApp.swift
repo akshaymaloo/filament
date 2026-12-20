@@ -15,8 +15,8 @@ let additionalThreeMFTypeIdentifiers = [
     "com.bambulab.3mf",
 ]
 
-/// The UTIs for the four model formats Filament can open: 3MF (custom, declared in
-/// Info.plist) plus the system-declared STL/OBJ/PLY identifiers, used to filter the
+/// The UTIs for the model formats Filament can open: 3MF (custom, declared in
+/// Info.plist) plus the system-declared STL/OBJ/PLY/glTF/GLB identifiers, used to filter the
 /// open panel and drag-and-drop. Also includes whichever UTI Launch Services
 /// currently prefers for the `.3mf` extension, so files claimed by another app
 /// still appear in the Open panel.
@@ -26,6 +26,8 @@ let supportedTypes: [UTType] = {
         "public.standard-tesselated-geometry-format",
         "public.geometry-definition-format",
         "public.polygon-file-format",
+        "org.khronos.gltf",
+        "org.khronos.glb",
     ].compactMap { UTType($0) }
     if let extType = UTType(filenameExtension: "3mf"), !types.contains(extType) {
         types.insert(extType, at: 0)

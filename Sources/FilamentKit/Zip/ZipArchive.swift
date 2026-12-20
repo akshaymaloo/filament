@@ -19,10 +19,11 @@ final class ExtractionBudget {
     /// Charges `bytes` against the budget *before* the caller allocates them,
     /// throwing if the running total would exceed `limit`.
     func charge(_ bytes: Int, path: String) throws {
-        extracted += bytes
-        guard extracted <= limit else {
+        let (total, overflow) = extracted.addingReportingOverflow(bytes)
+        guard !overflow, total <= limit else {
             throw FilamentError.archiveTooLarge(limit: limit)
         }
+        extracted = total
     }
 }
 
@@ -31,6 +32,7 @@ public struct ZipArchive {
     private struct CentralEntry {
         let path: String
         let compressionMethod: UInt16
+        let crc32: UInt32
         let compressedSize: Int
         let uncompressedSize: Int
         let localHeaderOffset: Int
@@ -86,8 +88,7 @@ public struct ZipArchive {
             let locatorOffset = eocd - 20
             let locatorReader = ByteReader(data, offset: locatorOffset)
             if let sig = try? locatorReader.u32(0), sig == Self.zip64LocatorSignature {
-                let zip64EocdOffset = Int(try locatorReader.u64(8))
-                guard zip64EocdOffset >= 0, zip64EocdOffset < data.count else {
+                guard let zip64EocdOffset = Int(exactly: try locatorReader.u64(8)), zip64EocdOffset < data.count else {
                     throw FilamentError.corruptArchive("invalid zip64 EOCD offset")
                 }
                 let zip64Reader = ByteReader(data, offset: zip64EocdOffset)
@@ -95,9 +96,14 @@ public struct ZipArchive {
                 guard zip64Sig == Self.zip64EocdSignature else {
                     throw FilamentError.corruptArchive("expected zip64 EOCD signature")
                 }
-                centralDirCount = Int(try zip64Reader.u64(32))
-                centralDirSize = Int(try zip64Reader.u64(40))
-                centralDirOffset = Int(try zip64Reader.u64(48))
+                guard let count = Int(exactly: try zip64Reader.u64(32)),
+                      let size = Int(exactly: try zip64Reader.u64(40)),
+                      let offset = Int(exactly: try zip64Reader.u64(48)) else {
+                    throw FilamentError.corruptArchive("zip64 EOCD field exceeds addressable size")
+                }
+                centralDirCount = count
+                centralDirSize = size
+                centralDirOffset = offset
             }
         }
 
@@ -107,13 +113,14 @@ public struct ZipArchive {
 
         var byPath: [String: CentralEntry] = [:]
         var order: [String] = []
-        order.reserveCapacity(centralDirCount)
+        let availableDirBytes = data.count - centralDirOffset
+        order.reserveCapacity(min(centralDirCount, availableDirBytes / 46))
 
         var cursor = centralDirOffset
         var remaining = centralDirCount
         // Defensively bound iteration by the declared central directory size too,
         // in case the entry count is corrupt.
-        let cdEnd = min(data.count, centralDirOffset + max(centralDirSize, 0))
+        let cdEnd = centralDirOffset + min(max(centralDirSize, 0), availableDirBytes)
         while remaining > 0 {
             guard cursor + 46 <= data.count else {
                 throw FilamentError.corruptArchive("truncated central directory record")
@@ -124,6 +131,7 @@ public struct ZipArchive {
                 throw FilamentError.corruptArchive("bad central directory signature")
             }
             let method = try reader.u16(10)
+            let crc32 = try reader.u32(16)
             let compressedSize32 = try reader.u32(20)
             let uncompressedSize32 = try reader.u32(24)
             let nameLen = Int(try reader.u16(28))
@@ -151,6 +159,7 @@ public struct ZipArchive {
             let entry = CentralEntry(
                 path: name,
                 compressionMethod: method,
+                crc32: crc32,
                 compressedSize: sizes.compressedSize,
                 uncompressedSize: sizes.uncompressedSize,
                 localHeaderOffset: sizes.localHeaderOffset
@@ -298,7 +307,7 @@ public struct ZipArchive {
         // budget before allocating any output buffer for it.
         try budget.charge(entry.uncompressedSize, path: entry.path)
 
-        guard entry.localHeaderOffset >= 0, entry.localHeaderOffset + 30 <= data.count else {
+        guard entry.localHeaderOffset >= 0, entry.localHeaderOffset <= data.count - 30 else {
             throw FilamentError.corruptArchive("local header offset out of range for \(entry.path)")
         }
         let localReader = ByteReader(data, offset: entry.localHeaderOffset)
@@ -317,37 +326,94 @@ public struct ZipArchive {
             return Data()
         }
 
+        let bytesReader = ByteReader(data, offset: dataStart)
+        let output: Data
         switch entry.compressionMethod {
         case 0: // STORE
-            let bytesReader = ByteReader(data, offset: dataStart)
-            return try bytesReader.slice(0, length: entry.uncompressedSize)
+            output = try bytesReader.slice(0, length: entry.uncompressedSize)
         case 8: // DEFLATE (raw)
-            let bytesReader = ByteReader(data, offset: dataStart)
             let compressed = try bytesReader.slice(0, length: entry.compressedSize)
-            return try Self.inflate(compressed, expectedSize: entry.uncompressedSize, path: entry.path)
+            output = try Self.inflate(compressed, expectedSize: entry.uncompressedSize, path: entry.path)
         default:
             throw FilamentError.unsupportedCompression(method: entry.compressionMethod)
         }
+        guard ZipCRC32.checksum(output) == entry.crc32 else {
+            throw FilamentError.corruptArchive("CRC-32 mismatch for \(entry.path)")
+        }
+        return output
     }
 
+    /// Inflates `compressed` and requires the DEFLATE stream to end exactly
+    /// at `expectedSize` bytes: a stream that would produce more is rejected
+    /// instead of being cut to the declared size.
     private static func inflate(_ compressed: Data, expectedSize: Int, path: String) throws -> Data {
-        var output = [UInt8](repeating: 0, count: expectedSize)
-        let decodedCount: Int = output.withUnsafeMutableBytes { dstRaw -> Int in
-            compressed.withUnsafeBytes { srcRaw -> Int in
-                guard let dstBase = dstRaw.bindMemory(to: UInt8.self).baseAddress,
-                      let srcBase = srcRaw.bindMemory(to: UInt8.self).baseAddress else {
-                    return 0
-                }
-                return compression_decode_buffer(
-                    dstBase, expectedSize,
-                    srcBase, compressed.count,
-                    nil, COMPRESSION_ZLIB
-                )
+        var output = Data(count: expectedSize)
+        let result = output.withUnsafeMutableBytes { dst in
+            compressed.withUnsafeBytes { src in
+                inflateExactly(src, into: dst)
             }
         }
-        guard decodedCount == expectedSize else {
-            throw FilamentError.corruptArchive("DEFLATE decode size mismatch for \(path): expected \(expectedSize), got \(decodedCount)")
+        switch result {
+        case .complete:
+            return output
+        case .ended(let produced):
+            throw FilamentError.corruptArchive("DEFLATE decode size mismatch for \(path): expected \(expectedSize), got \(produced)")
+        case .overflowed:
+            throw FilamentError.corruptArchive("DEFLATE decode size mismatch for \(path): expected \(expectedSize), got more")
+        case .failed:
+            throw FilamentError.corruptArchive("invalid or truncated DEFLATE stream for \(path)")
         }
-        return Data(output)
+    }
+
+    private enum InflateResult {
+        case complete
+        case ended(produced: Int)
+        case overflowed
+        case failed
+    }
+
+    private static func inflateExactly(_ src: UnsafeRawBufferPointer, into dst: UnsafeMutableRawBufferPointer) -> InflateResult {
+        guard let srcBase = src.baseAddress, let dstBase = dst.baseAddress else { return .failed }
+        let stream = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
+        defer { stream.deallocate() }
+        guard compression_stream_init(stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else {
+            return .failed
+        }
+        defer { compression_stream_destroy(stream) }
+        // Once `dst` is full, one spare byte tells "stream ends here" apart
+        // from "stream has more output than declared".
+        let spare = UnsafeMutablePointer<UInt8>.allocate(capacity: 1)
+        defer { spare.deallocate() }
+        var usingSpare = false
+
+        stream.pointee.src_ptr = srcBase.assumingMemoryBound(to: UInt8.self)
+        stream.pointee.src_size = src.count
+        stream.pointee.dst_ptr = dstBase.assumingMemoryBound(to: UInt8.self)
+        stream.pointee.dst_size = dst.count
+
+        while true {
+            let srcBefore = stream.pointee.src_size
+            let dstBefore = stream.pointee.dst_size
+            let status = compression_stream_process(stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
+            switch status {
+            case COMPRESSION_STATUS_END:
+                if usingSpare {
+                    return stream.pointee.dst_size == 0 ? .overflowed : .complete
+                }
+                let produced = dst.count - stream.pointee.dst_size
+                return produced == dst.count ? .complete : .ended(produced: produced)
+            case COMPRESSION_STATUS_OK:
+                if stream.pointee.dst_size == 0 {
+                    if usingSpare { return .overflowed }
+                    usingSpare = true
+                    stream.pointee.dst_ptr = spare
+                    stream.pointee.dst_size = 1
+                } else if stream.pointee.src_size == srcBefore, stream.pointee.dst_size == dstBefore {
+                    return .failed
+                }
+            default:
+                return .failed
+            }
+        }
     }
 }

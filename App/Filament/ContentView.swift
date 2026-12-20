@@ -71,7 +71,7 @@ private struct DropZoneView: View {
                 Image(systemName: "cube.transparent")
                     .font(.system(size: 56, weight: .thin))
                     .foregroundStyle(.secondary)
-                Text("Drop a 3MF, STL, OBJ, or PLY file here")
+                Text("Drop a 3MF, STL, OBJ, PLY, or glTF file here")
                     .font(.title2.weight(.medium))
                 Text("or press ⌘O to open")
                     .font(.body)
@@ -128,10 +128,12 @@ private struct LoadedDocumentView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var useModelColors = true
 
+    private var selectedPlateIndex: Int {
+        min(max(model.selectedPlateIndex, 0), document.plates.count - 1)
+    }
+
     private var selectedPlate: BuildPlate {
-        let plates = document.plates
-        let index = min(max(model.selectedPlateIndex, 0), plates.count - 1)
-        return plates[index]
+        document.plates[selectedPlateIndex]
     }
 
     var body: some View {
@@ -139,6 +141,7 @@ private struct LoadedDocumentView: View {
             ZStack(alignment: .topTrailing) {
                 SceneKitView(
                     plate: selectedPlate,
+                    plateIndex: selectedPlateIndex,
                     useModelColors: useModelColors,
                     isDark: colorScheme == .dark,
                     documentToken: model.loadGeneration
@@ -212,7 +215,7 @@ private struct PlateSelector: View {
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
-                ForEach(Array(plates.enumerated()), id: \.element.id) { index, plate in
+                ForEach(Array(plates.enumerated()), id: \.offset) { index, plate in
                     PlateThumbnailButton(
                         plate: plate,
                         isSelected: index == selectedIndex,
@@ -253,8 +256,8 @@ private struct PlateThumbnailButton: View {
 
     @ViewBuilder
     private var thumbnailImage: some View {
-        if let data = plate.thumbnail, let nsImage = NSImage(data: data) {
-            Image(nsImage: nsImage)
+        if let data = plate.thumbnail, let cgImage = EmbeddedThumbnail.decode(data, maxPixelSize: 168) {
+            Image(decorative: cgImage, scale: 1)
                 .resizable()
                 .aspectRatio(contentMode: .fill)
                 .clipShape(RoundedRectangle(cornerRadius: 8))

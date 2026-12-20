@@ -44,25 +44,33 @@ public struct BuildPlate: Identifiable {
     /// slicer's `filament_colour` project setting. Index `i` is the color for
     /// palette index `i` in `mesh.triangleColorIndices` (extruder `i + 1`).
     /// Empty when the source package has no known filament palette.
+    /// Triangles whose index is past the end render in the neutral model
+    /// color.
     public let palette: [String]
+    /// Palette indices whose surfaces are visible from both sides; all others
+    /// are back-face culled.
+    public let doubleSidedPaletteIndices: Set<UInt8>
 
-    public init(id: Int, name: String, thumbnail: Data?, mesh: TriangleMesh, stats: PlateStats?, palette: [String] = []) {
+    public init(id: Int, name: String, thumbnail: Data?, mesh: TriangleMesh, stats: PlateStats?, palette: [String] = [], doubleSidedPaletteIndices: Set<UInt8> = []) {
         self.id = id
         self.name = name
         self.thumbnail = thumbnail
         self.mesh = mesh
         self.stats = stats
         self.palette = palette
+        self.doubleSidedPaletteIndices = doubleSidedPaletteIndices
     }
 
-    /// Whether this plate carries renderable multi-color data: a palette of at
-    /// least two filaments plus per-triangle color assignments that span more
-    /// than one color. Hosts use this to decide whether to offer a
-    /// color/monochrome toggle (there's nothing to toggle for a single color).
+    /// Whether this plate carries renderable multi-color data: a palette plus
+    /// per-triangle color assignments that span more than one color, where
+    /// all indices past the palette count as the one neutral color. Hosts use
+    /// this to decide whether to offer a color/monochrome toggle (there's
+    /// nothing to toggle for a single color).
     public var hasColorData: Bool {
-        guard palette.count >= 2, let indices = mesh.triangleColorIndices, let first = indices.first else {
-            return false
-        }
-        return indices.contains { $0 != first }
+        guard !palette.isEmpty, let indices = mesh.triangleColorIndices else { return false }
+        // Every index past the palette is the same neutral color.
+        let limit = palette.count
+        guard let first = indices.first.map({ min(Int($0), limit) }) else { return false }
+        return indices.contains { min(Int($0), limit) != first }
     }
 }

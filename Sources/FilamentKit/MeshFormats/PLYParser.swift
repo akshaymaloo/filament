@@ -58,7 +58,8 @@ public enum PLYParser {
     /// headers claiming absurd counts relative to available bytes.
     private static let maxElementCount = 50_000_000
 
-    public static func parse(data: Data, maxTriangles: Int? = nil, shouldCancel: (() -> Bool)? = nil) throws -> TriangleMesh {
+    /// `maxTextBytes` applies to ASCII PLY only.
+    public static func parse(data: Data, maxTriangles: Int? = nil, shouldCancel: (() -> Bool)? = nil, maxTextBytes: Int? = nil) throws -> TriangleMesh {
         // Locate the "end_header" marker at the byte level first, since the
         // body may be raw binary and not valid UTF-8 as a whole.
         guard let endHeaderRange = data.range(of: Data("end_header".utf8)) else {
@@ -77,7 +78,8 @@ public enum PLYParser {
         var format: Format? = nil
         var elements: [Element] = []
 
-        let lines = headerText.split(whereSeparator: { $0 == "\n" || $0 == "\r" })
+        // `isNewline` also matches "\r\n", which Swift treats as one Character.
+        let lines = headerText.split(whereSeparator: \.isNewline)
         for (lineIndex, rawLine) in lines.enumerated() {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if lineIndex == 0 {
@@ -157,15 +159,26 @@ public enum PLYParser {
             }
         }
 
+        // Every instance of an element with properties consumes at least one
+        // body byte, so a header can't make the parser loop over instances
+        // the file doesn't contain.
+        let bodyBytes = data.endIndex - bodyStart
+        var declaredInstances = 0
+        for element in elements where !element.properties.isEmpty {
+            declaredInstances += element.count
+            guard declaredInstances <= bodyBytes else {
+                throw FilamentError.malformedMesh("PLY header declares more element instances than the body can hold.")
+            }
+        }
+
         switch resolvedFormat {
         case .ascii:
-            let bodyData = data[bodyStart...]
-            guard let bodyText = String(data: bodyData, encoding: .utf8) ?? String(data: bodyData, encoding: .ascii) else {
-                throw FilamentError.malformedMesh("PLY ascii body is not valid UTF-8/ASCII text.")
+            try FilamentError.checkTextSize(data.count, limit: maxTextBytes)
+            let bodyOffset = bodyStart - data.startIndex
+            return try data.withUnsafeBytes { raw in
+                var cursor = ASCIICursor(tokens: ByteTokenizer(raw, from: bodyOffset))
+                return try extractMesh(elements: elements, cursor: &cursor, maxTriangles: maxTriangles, shouldCancel: shouldCancel)
             }
-            let tokens = bodyText.split(whereSeparator: { $0.isWhitespace })
-            var cursor = ASCIICursor(tokens: tokens)
-            return try extractMesh(elements: elements, cursor: &cursor, maxTriangles: maxTriangles, shouldCancel: shouldCancel)
         case .binaryLittleEndian, .binaryBigEndian:
             var cursor = BinaryCursor(data: data, offset: bodyStart, bigEndian: resolvedFormat == .binaryBigEndian)
             return try extractMesh(elements: elements, cursor: &cursor, maxTriangles: maxTriangles, shouldCancel: shouldCancel)
@@ -182,17 +195,15 @@ public enum PLYParser {
     }
 
     private struct ASCIICursor: ValueCursor {
-        let tokens: [Substring]
-        var index: Int = 0
+        var tokens: ByteTokenizer
 
         mutating func readScalar(_ type: ScalarType) throws -> Double {
-            guard index < tokens.count else {
+            guard let token = tokens.next() else {
                 throw FilamentError.malformedMesh("PLY ascii body ended unexpectedly.")
             }
-            guard let value = Double(tokens[index]) else {
-                throw FilamentError.malformedMesh("PLY ascii value is not numeric: \(tokens[index])")
+            guard let value = ByteTokenizer.double(token) else {
+                throw FilamentError.malformedMesh("PLY ascii value is not numeric: \(ByteTokenizer.string(token))")
             }
-            index += 1
             return value
         }
     }
@@ -295,6 +306,8 @@ public enum PLYParser {
                 }
             }
 
+            guard !element.properties.isEmpty else { continue }
+
             for _ in 0..<element.count {
                 instancePollCounter += 1
                 if instancePollCounter & 0xFFFF == 0, let shouldCancel, shouldCancel() {
@@ -333,7 +346,7 @@ public enum PLYParser {
                 }
 
                 if isVertex {
-                    positions.append(SIMD3<Float>(Float(xv), Float(yv), Float(zv)))
+                    positions.append(SIMD3<Float>(Float(xv), Float(yv), Float(zv)).finiteOrZero)
                 }
                 if isFace {
                     guard faceIndices.count >= 3 else {

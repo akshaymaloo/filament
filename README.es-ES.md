@@ -77,6 +77,17 @@ para:
 - **`.stl`** — binario y ASCII.
 - **`.obj`** — Wavefront OBJ.
 - **`.ply`** — ASCII y binario (little/big endian).
+- **`.glb` / `.gltf`** — escenas glTF 2.0 con transformaciones de nodos,
+  skins y morph targets en su pose por defecto, normales del archivo y colores
+  base por material. No se leen texturas ni colores por vértice (esas
+  superficies se ven en el color neutro del modelo); no se admiten la
+  reproducción de animaciones ni la geometría comprimida con Draco/meshopt.
+  La app y Quick Look funcionan en un sandbox y solo pueden leer el archivo
+  que abres, así que un `.gltf` que guarda sus búferes en un `.bin` aparte no
+  se carga; `.glb` y `.gltf` con datos incrustados sí. En macOS 27, Finder
+  pide las miniaturas glTF a la extensión de miniaturas de SceneKit de Apple
+  (que reclama todo `public.3d-content`), así que esos iconos quedan
+  genéricos; la vista previa con Espacio y la app usan Filament.
 
 <p align="center">
   <img src="docs/images/color-preview.gif" width="45%" alt="Vista previa 3MF a todo color interactiva girando en Filament">
@@ -84,8 +95,8 @@ para:
 <p align="center"><sub>Los modelos 3MF multimaterial se renderizan con sus colores reales de filamento.</sub></p>
 
 - **Miniaturas instantáneas.** Para 3MF se usa la imagen de placa incrustada
-  por el slicer para un icono casi instantáneo; STL/OBJ/PLY se renderizan
-  sobre la marcha.
+  por el slicer para un icono casi instantáneo; STL/OBJ/PLY/glTF se
+  renderizan sobre la marcha.
 - **Multimaterial a todo color.** Los modelos 3MF de Bambu/Orca pintados con
   múltiples filamentos se renderizan con sus colores reales del slicer;
   alterna a un aspecto monocromático neutro de estudio.
@@ -105,7 +116,7 @@ para:
   versión descargada, selecciona un archivo en Finder, pulsa ⌘I y elige
   **Abrir con › Filament › Cambiar todo**. También puedes usar la ventana de
   configuración (Ayuda › Quick Look Setup…): **Make Filament the Default App**
-  lo hace para 3MF, STL, OBJ y PLY con un clic.
+  lo hace para 3MF, STL, OBJ, PLY, glTF y GLB con un clic.
 - **Respetuoso con la privacidad y fuera de línea.** Todo se ejecuta
   localmente: sin red, sin telemetría.
 
@@ -280,7 +291,7 @@ qlmanage -r cache
 pluginkit -m | grep -i filament
 ```
 
-Luego selecciona un archivo `.3mf`, `.stl`, `.obj` o `.ply` en Finder y
+Luego selecciona un archivo `.3mf`, `.stl`, `.obj`, `.ply`, `.glb` o `.gltf` en Finder y
 presiona **Espacio** para la vista previa, o visualízalo en una ventana de
 vista de iconos para la miniatura.
 
@@ -321,6 +332,8 @@ proyecto y el proceso de publicación.
 - STL/OBJ/PLY usan los tipos declarados por el sistema
   `public.standard-tesselated-geometry-format`,
   `public.geometry-definition-format` y `public.polygon-file-format`.
+- glTF usa los tipos declarados por el sistema `org.khronos.gltf` y
+  `org.khronos.glb`.
 
 3MF no tiene un UTI definido por Apple, así que otras apps (Shapr3D, Bambu
 Studio, Cadova, …) declaran su propio identificador para `.3mf`. Launch

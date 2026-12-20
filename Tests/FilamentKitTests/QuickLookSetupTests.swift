@@ -14,16 +14,16 @@ final class QuickLookSetupTests: XCTestCase {
         let d = all(me)
         XCTAssertEqual(QuickLookSetup.extensionsNeedingChange(defaults: d, ownBundleID: me), [])
         XCTAssertEqual(QuickLookSetup.statusText(defaults: d, ownBundleID: me),
-                       "Filament opens 3MF, STL, OBJ, and PLY files.")
+                       "Filament opens 3MF, STL, OBJ, PLY, glTF, and GLB files.")
     }
 
     func testNoneFilamentGroupsByApp() {
         let d = all("com.apple.dt.Xcode")
         XCTAssertEqual(QuickLookSetup.extensionsNeedingChange(defaults: d, ownBundleID: me),
-                       ["3mf", "stl", "obj", "ply"])
+                       ["3mf", "stl", "obj", "ply", "gltf", "glb"])
         XCTAssertEqual(
             QuickLookSetup.statusText(defaults: d, ownBundleID: me, appNames: ["com.apple.dt.Xcode": "Xcode"]),
-            "3MF, STL, OBJ, and PLY files open in Xcode.")
+            "3MF, STL, OBJ, PLY, glTF, and GLB files open in Xcode.")
     }
 
     func testMixed() {

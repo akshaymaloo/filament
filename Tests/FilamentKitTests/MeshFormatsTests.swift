@@ -76,7 +76,7 @@ final class MeshFormatsTests: XCTestCase {
         XCTAssertEqual(ModelFormat(fileExtension: "PLY"), .ply)
         XCTAssertEqual(ModelFormat(fileExtension: "3mf"), .threeMF)
         XCTAssertNil(ModelFormat(fileExtension: "xyz"))
-        XCTAssertEqual(ModelFormat.supportedExtensions, ["3mf", "stl", "obj", "ply"])
+        XCTAssertEqual(ModelFormat.supportedExtensions, ["3mf", "stl", "obj", "ply", "gltf", "glb"])
     }
 
     func testModelLoaderURLDispatchByExtension() throws {

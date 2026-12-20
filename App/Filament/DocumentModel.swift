@@ -38,7 +38,7 @@ final class DocumentModel: ObservableObject {
         load(url: url)
     }
 
-    /// Loads a 3MF/STL/OBJ/PLY file asynchronously and publishes the result.
+    /// Loads a 3MF/STL/OBJ/PLY/glTF file asynchronously and publishes the result.
     func load(url: URL) {
         currentLoadCancellationFlag?.cancel()
         let flag = LoadCancellationFlag()
@@ -84,6 +84,9 @@ final class DocumentModel: ObservableObject {
     }
 
     func reset() {
+        currentLoadCancellationFlag?.cancel()
+        currentLoadCancellationFlag = nil
+        isLoading = false
         document = nil
         selectedPlateIndex = 0
         failure = nil

@@ -49,7 +49,7 @@ public struct LoadFailureMessage: Equatable {
                 detail: "This model is too large to \(context.verb) (\(PrintStatsFormatting.triangleCount(triangles))).",
                 suggestsOpeningInApp: context == .preview
             )
-        case .entryTooLarge, .archiveTooLarge:
+        case .entryTooLarge, .archiveTooLarge, .inputTooLarge:
             // The app enforces the same archive limits as the extension, so
             // opening it there wouldn't help.
             self.init(title: title, detail: tooLarge)
@@ -72,7 +72,7 @@ public struct LoadFailureMessage: Equatable {
     public static func unsupportedFormat(fileName: String? = nil) -> LoadFailureMessage {
         LoadFailureMessage(
             title: title(fileName: fileName, context: .open),
-            detail: "Filament opens 3MF, STL, OBJ, and PLY files."
+            detail: "Filament opens 3MF, STL, OBJ, PLY, glTF, and GLB files."
         )
     }
 

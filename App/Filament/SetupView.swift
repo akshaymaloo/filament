@@ -131,8 +131,7 @@ struct SetupView: View {
         let pending = QuickLookSetup.extensionsNeedingChange(defaults: defaultsStatus.defaults, ownBundleID: ownID)
         let group = DispatchGroup()
         var failures: [String] = []
-        for ext in pending {
-            guard let type = DefaultAppStatus.type(for: ext) else { continue }
+        for type in pending.flatMap(DefaultAppStatus.typesToClaim(for:)) {
             group.enter()
             NSWorkspace.shared.setDefaultApplication(at: appURL, toOpen: type) { error in
                 DispatchQueue.main.async {
@@ -169,7 +168,7 @@ struct SetupView: View {
                 .accessibilityHidden(true)
             Text("Welcome to Filament")
                 .font(.system(size: 26, weight: .bold))
-            Text("Preview 3MF, STL, OBJ, and PLY files in Finder with the Space bar. Here’s how to make sure it’s working.")
+            Text("Preview 3MF, STL, OBJ, PLY, glTF, and GLB files in Finder with the Space bar. Here’s how to make sure it’s working.")
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -221,8 +220,19 @@ struct DefaultAppStatus {
     var defaults: [String: String?]
     var names: [String: String]
 
+    /// The type Finder resolves for `ext`. On Macs where another app declares
+    /// its own 3MF type, `.3mf` resolves to that type rather than Filament's.
     static func type(for ext: String) -> UTType? {
-        ext == "3mf" ? (UTType("com.filament3d.3mf") ?? UTType(filenameExtension: ext)) : UTType(filenameExtension: ext)
+        UTType(filenameExtension: ext)
+    }
+
+    /// Every type to claim for `ext`: the one Finder resolves plus Filament's
+    /// own 3MF type, so the default holds whichever one wins later.
+    static func typesToClaim(for ext: String) -> [UTType] {
+        var types = [type(for: ext)]
+        if ext == "3mf" { types.append(UTType("com.filament3d.3mf")) }
+        var seen = Set<String>()
+        return types.compactMap { $0 }.filter { seen.insert($0.identifier).inserted }
     }
 
     static func current() -> DefaultAppStatus {

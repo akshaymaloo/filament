@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -19,7 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Select latest stable Xcode
-        uses: maxim-lobanov/setup-xcode@v1
+        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
           xcode-version: latest-stable
       - name: Show toolchain
@@ -39,7 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Select latest stable Xcode
-        uses: maxim-lobanov/setup-xcode@v1
+        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
           xcode-version: latest-stable
       - name: Install XcodeGen
@@ -55,4 +58,11 @@ jobs:
             -scheme Filament \
             -destination 'platform=macOS' \
             -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO
+      - name: Host unit tests (app + extensions)
+        run: |
+          xcodebuild test \
+            -project Filament.xcodeproj \
+            -scheme FilamentHostTests \
+            -destination 'platform=macOS' \
             CODE_SIGNING_ALLOWED=NO

@@ -82,27 +82,56 @@ final class ObjectTypeExclusionTests: XCTestCase {
 }
 
 final class ZipBombCapTests: XCTestCase {
-    func testTinyMaxTotalUncompressedBytesRejectsPackage() {
-        var options = ThreeMFLoader.Options.default
-        options.maxTotalUncompressedBytes = 32
-        let data = FilamentFixtureFactory.minimalCube(deflate: true)
-        XCTAssertThrowsError(try ThreeMFLoader(options: options).load(data: data))
+    private func entrySize(_ path: String, in data: Data) throws -> Int {
+        try XCTUnwrap(try ZipArchive(data: data).data(for: path)).count
     }
 
-    func testTinyMaxMetadataBytesRejectsPackage() {
+    func testAggregateCapRejectsEntriesThatFitIndividually() throws {
+        let data = FilamentFixtureFactory.minimalCube(deflate: true)
+        let rels = try entrySize("_rels/.rels", in: data)
+        let model = try entrySize("3D/3dmodel.model", in: data)
+        // Each entry fits on its own; only their sum exceeds the cap.
         var options = ThreeMFLoader.Options.default
-        options.maxMetadataBytes = 8
+        options.maxTotalUncompressedBytes = rels + model - 1
+        XCTAssertThrowsError(try ThreeMFLoader(options: options).load(data: data)) { error in
+            guard case FilamentError.archiveTooLarge(let limit) = error else {
+                return XCTFail("expected .archiveTooLarge, got \(error)")
+            }
+            XCTAssertEqual(limit, rels + model - 1)
+        }
+    }
+
+    func testMetadataCapRejectsModelSettingsConfig() throws {
         let data = FilamentFixtureFactory.bambuTwoPlates()
-        XCTAssertThrowsError(try ThreeMFLoader(options: options).load(data: data))
+        let rels = try entrySize("_rels/.rels", in: data)
+        let settings = try entrySize("Metadata/model_settings.config", in: data)
+        XCTAssertGreaterThan(settings, rels)
+        // `_rels/.rels` shares this cap and is read first; size the cap so it passes.
+        var options = ThreeMFLoader.Options.default
+        options.maxMetadataBytes = rels
+        XCTAssertThrowsError(try ThreeMFLoader(options: options).load(data: data)) { error in
+            guard case FilamentError.entryTooLarge(let path, let size, let limit) = error else {
+                return XCTFail("expected .entryTooLarge, got \(error)")
+            }
+            XCTAssertEqual(path, "Metadata/model_settings.config")
+            XCTAssertEqual(size, settings)
+            XCTAssertEqual(limit, rels)
+        }
     }
 
     func testLyingDeflateRatioRejectedBeforeAllocating() {
         var options = ThreeMFLoader.Options.default
-        // Raise the per-part cap well above the claimed size, so the ratio
-        // check (not the plain per-entry size limit) is what fires.
+        // Lift the per-part and aggregate caps above the claimed size, so
+        // only the ratio check stands between the lie and a 1 GiB allocation.
         options.maxModelPartBytes = 2 * 1024 * 1024 * 1024
+        options.maxTotalUncompressedBytes = .max
         let data = FilamentFixtureFactory.lyingHeaderEntry(claimedUncompressedBytes: 1024 * 1024 * 1024)
-        XCTAssertThrowsError(try ThreeMFLoader(options: options).load(data: data))
+        XCTAssertThrowsError(try ThreeMFLoader(options: options).load(data: data)) { error in
+            guard case FilamentError.corruptArchive(let message) = error else {
+                return XCTFail("expected .corruptArchive, got \(error)")
+            }
+            XCTAssertTrue(message.contains("implausible compression ratio"), message)
+        }
     }
 }
 

@@ -41,6 +41,10 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
     private var url: URL?
     private var useModelColors = true
     private var currentPlateIndex = 0
+    /// Bumped per `preparePreviewOfFile` call; see `isCurrentRequest(_:)`.
+    private var requestGeneration = 0
+    private var sceneGeneration = 0
+    private var sceneTask: Task<Void, Never>?
 
     override func loadView() {
         let container = AppearanceObservingView()
@@ -158,24 +162,40 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
         bottomEffectView.addSubview(bottomStack)
     }
 
+    /// Triangle cap for previews. Users opted in by opening Quick Look on this
+    /// specific file, so it is generous, but the SceneKit geometry duplicates
+    /// the parsed mesh inside a short-lived extension process.
+    private nonisolated static let maxPreviewTriangles = 8_000_000
+
+    private struct PreparedPreview {
+        let document: ModelDocument
+        let plateIndex: Int
+        let scene: SCNScene
+    }
+
     func preparePreviewOfFile(at url: URL) async throws {
-        // Previews may involve very large meshes; users opted in by opening
-        // Quick Look on this specific file, so the cap is generous (not
-        // unlimited, to still bound worst-case memory/time) rather than the
-        // stricter budget used for the ambient thumbnail extension.
         let flag = CancellationFlag()
         let fileName = url.lastPathComponent
         // QL may reuse this controller, so drop any previous state first.
-        await MainActor.run { self.resetState() }
+        let (generation, style) = await MainActor.run { () -> (Int, PreviewStyle) in
+            self.requestGeneration += 1
+            self.resetState()
+            return (self.requestGeneration, self.currentStyle())
+        }
 
-        let document: ModelDocument
+        let prepared: PreparedPreview?
         do {
-            document = try await withTaskCancellationHandler {
-                try await Task.detached(priority: .userInitiated) {
+            prepared = try await withTaskCancellationHandler {
+                try await Task.detached(priority: .userInitiated) { () -> PreparedPreview? in
+                    try ModelFileSizeLimit.preview.check(url: url)
                     var options = ThreeMFLoader.Options.default
-                    options.maxTriangles = 20_000_000
+                    options.maxTriangles = Self.maxPreviewTriangles
                     options.shouldCancel = { flag.isCancelled }
-                    return try ModelLoader(options: options).load(url: url)
+                    let document = try ModelLoader(options: options).load(url: url)
+                    guard !document.hasNoGeometry else { return nil }
+                    let index = document.defaultPlateIndex
+                    let scene = try document.plates[index].makeScene(style: style, shouldCancel: { flag.isCancelled })
+                    return PreparedPreview(document: document, plateIndex: index, scene: scene)
                 }.value
             } onCancel: {
                 flag.cancel()
@@ -184,26 +204,53 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
             if Task.isCancelled || LoadFailureMessage.isCancellation(error) {
                 throw error
             }
-            let message = LoadFailureMessage(error: error, fileName: fileName)
-            await MainActor.run { self.showFailure(message, for: url) }
+            let message = Self.failureMessage(for: error, fileName: fileName)
+            await MainActor.run {
+                guard self.isCurrentRequest(generation) else { return }
+                self.showFailure(message, for: url)
+            }
+            try Task.checkCancellation()
             return
         }
 
         await MainActor.run {
-            guard !document.hasNoGeometry else {
+            guard self.isCurrentRequest(generation) else { return }
+            guard let prepared else {
                 self.showFailure(.emptyModel(fileName: fileName), for: url)
                 return
             }
-            self.document = document
             self.url = url
             self.fileNameLabel.stringValue = fileName
-            self.configurePlateSelector()
-            self.displayPlate(at: self.plateControl.selectedSegment)
+            self.configurePlateSelector(for: prepared.document, selectedIndex: prepared.plateIndex)
+            // Keep the parsed mesh only if the user can switch to another
+            // plate or color mode; otherwise the scene alone is enough.
+            let canRebuild = prepared.document.plates.count > 1 || prepared.document.plates.contains { $0.hasColorData }
+            self.document = canRebuild ? prepared.document : nil
+            self.showPlateInfo(prepared.document.plates[prepared.plateIndex], unit: prepared.document.unit, at: prepared.plateIndex)
+            self.present(prepared.scene)
         }
+        try Task.checkCancellation()
+    }
+
+    private static func failureMessage(for error: Error, fileName: String) -> LoadFailureMessage {
+        guard let tooLarge = error as? ModelFileSizeLimit.TooLarge else {
+            return LoadFailureMessage(error: error, fileName: fileName)
+        }
+        let base = LoadFailureMessage(error: FilamentError.archiveTooLarge(limit: tooLarge.limit), fileName: fileName)
+        return LoadFailureMessage(title: base.title, detail: base.detail, suggestsOpeningInApp: true)
+    }
+
+    /// `false` once Quick Look cancelled this request or started a newer one,
+    /// so a slow load can't overwrite the preview of the file now on screen.
+    private func isCurrentRequest(_ generation: Int) -> Bool {
+        !Task.isCancelled && generation == requestGeneration
     }
 
     /// Returns to the normal (non-error) layout and forgets the previous file.
     private func resetState() {
+        sceneTask?.cancel()
+        sceneTask = nil
+        scnView.scene = nil
         document = nil
         url = nil
         errorView.isHidden = true
@@ -218,6 +265,9 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
     }
 
     private func showFailure(_ message: LoadFailureMessage, for url: URL) {
+        sceneTask?.cancel()
+        sceneTask = nil
+        scnView.scene = nil
         document = nil
         self.url = url
         scnView.isHidden = true
@@ -249,8 +299,8 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
         }
     }
 
-    private func configurePlateSelector() {
-        let plates = document?.plates ?? []
+    private func configurePlateSelector(for document: ModelDocument, selectedIndex: Int) {
+        let plates = document.plates
         plateControl.segmentCount = plates.count
         for (index, plate) in plates.enumerated() {
             plateControl.setLabel(plate.name, forSegment: index)
@@ -258,17 +308,17 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
         }
         plateControl.isHidden = plates.count <= 1
         if !plates.isEmpty {
-            plateControl.selectedSegment = document?.defaultPlateIndex ?? 0
+            plateControl.selectedSegment = selectedIndex
         }
     }
 
     @objc private func plateSegmentChanged() {
-        displayPlate(at: plateControl.selectedSegment)
+        rebuildScene(plateIndex: plateControl.selectedSegment)
     }
 
     @objc private func colorModeChanged() {
         useModelColors = colorModeControl.selectedSegment == 0
-        displayPlate(at: currentPlateIndex)
+        rebuildScene(plateIndex: currentPlateIndex)
     }
 
     /// Resets the current camera to its initial framing, discarding any
@@ -277,11 +327,10 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
         scnView.resetView()
     }
 
-    /// Rebuilds the current plate when the host switches between light and dark
-    /// appearance so the backdrop matches.
+    /// Only the backdrop depends on light/dark, so recolor it in place
+    /// instead of rebuilding the geometry.
     private func appearanceChanged() {
-        guard document != nil else { return }
-        displayPlate(at: currentPlateIndex)
+        scnView.scene?.background.contents = currentStyle().backgroundColor
     }
 
     /// The studio style resolved for the current appearance and color mode.
@@ -290,13 +339,41 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
         return .studio(useModelColors: useModelColors, isDark: isDark)
     }
 
-    private func displayPlate(at index: Int) {
-        guard let document, document.plates.indices.contains(index) else { return }
+    private func showPlateInfo(_ plate: BuildPlate, unit: LengthUnit, at index: Int) {
         currentPlateIndex = index
-        let plate = document.plates[index]
         colorModeControl.isHidden = !plate.hasColorData
-        scnView.display(scene: plate.makeScene(style: currentStyle()))
-        updateOverlay(plate: plate, unit: document.unit)
+        updateOverlay(plate: plate, unit: unit)
+    }
+
+    private func present(_ scene: SCNScene) {
+        scene.background.contents = currentStyle().backgroundColor
+        scnView.display(scene: scene)
+    }
+
+    /// Builds the plate's scene off the main thread (large meshes take
+    /// seconds) and shows it unless a newer rebuild or file superseded it.
+    private func rebuildScene(plateIndex index: Int) {
+        guard let document, document.plates.indices.contains(index) else { return }
+        let plate = document.plates[index]
+        showPlateInfo(plate, unit: document.unit, at: index)
+
+        sceneGeneration += 1
+        let sceneGeneration = sceneGeneration
+        let requestGeneration = requestGeneration
+        let style = currentStyle()
+        sceneTask?.cancel()
+        sceneTask = Task.detached(priority: .userInitiated) { [weak self] in
+            guard let scene = try? plate.makeScene(style: style, shouldCancel: { Task.isCancelled }) else { return }
+            await self?.presentRebuilt(scene, sceneGeneration: sceneGeneration, requestGeneration: requestGeneration)
+        }
+    }
+
+    private func presentRebuilt(_ scene: SCNScene, sceneGeneration: Int, requestGeneration: Int) {
+        guard !Task.isCancelled,
+              sceneGeneration == self.sceneGeneration,
+              requestGeneration == self.requestGeneration
+        else { return }
+        present(scene)
     }
 
     private func updateOverlay(plate: BuildPlate, unit: LengthUnit) {
@@ -330,8 +407,8 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
 }
 
 /// A container `NSView` that invokes a callback whenever its effective
-/// appearance changes (light ⇄ dark), so the controller can rebuild the scene
-/// with a matching backdrop.
+/// appearance changes (light ⇄ dark), so the controller can recolor the
+/// backdrop.
 private final class AppearanceObservingView: NSView {
     var onAppearanceChange: (() -> Void)?
 

@@ -4,7 +4,7 @@ import Foundation
 /// handles, the Terminal commands for macOS 26's built-in 3D preview, and
 /// default-app status text.
 public enum QuickLookSetup {
-    public static let supportedExtensions = ["3mf", "stl", "obj", "ply"]
+    public static let supportedExtensions = ["3mf", "stl", "obj", "ply", "gltf", "glb"]
 
     public static let hydraExtensionID = "com.apple.HydraQLPreviewExtension"
 
@@ -28,7 +28,7 @@ public enum QuickLookSetup {
     ) -> String {
         let pending = extensionsNeedingChange(defaults: defaults, ownBundleID: ownBundleID)
         if pending.isEmpty {
-            return "Filament opens 3MF, STL, OBJ, and PLY files."
+            return "Filament opens 3MF, STL, OBJ, PLY, glTF, and GLB files."
         }
         var order: [String] = []
         var groups: [String: [String]] = [:]
@@ -36,7 +36,7 @@ public enum QuickLookSetup {
             let id = (defaults[ext] ?? nil) ?? ""
             let name = appNames[id] ?? (id.isEmpty ? "no app" : "another app")
             if groups[name] == nil { order.append(name) }
-            groups[name, default: []].append(ext.uppercased())
+            groups[name, default: []].append(ext == "gltf" ? "glTF" : ext.uppercased())
         }
         let sentences = order.map { name -> String in
             let exts = groups[name] ?? []

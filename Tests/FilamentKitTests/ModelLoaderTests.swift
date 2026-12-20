@@ -33,12 +33,13 @@ final class ModelLoaderTests: XCTestCase {
         options.parseMesh = false
         let loader = ModelLoader(options: options)
 
-        for format: ModelFormat in [.stl, .obj, .ply] {
+        for format: ModelFormat in [.stl, .obj, .ply, .gltf, .glb] {
             let data: Data
             switch format {
             case .stl: data = FilamentFixtureFactory.stlBinaryCube()
             case .obj: data = FilamentFixtureFactory.objCube()
             case .ply: data = FilamentFixtureFactory.plyASCIICube()
+            case .gltf, .glb: data = Data(#"{"asset": {"version": "2.0"}}"#.utf8)
             case .threeMF: XCTFail("unreachable"); continue
             }
             let doc = try loader.load(data: data, format: format, name: "my-model")

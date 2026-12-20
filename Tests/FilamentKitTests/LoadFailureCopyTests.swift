@@ -17,6 +17,7 @@ final class LoadFailureCopyTests: XCTestCase {
         case .meshTooLarge: return [.meshTooLarge(triangles: 10, limit: 1)]
         case .cancelled: return [.cancelled]
         case .archiveTooLarge: return [.archiveTooLarge(limit: 1)]
+        case .inputTooLarge: return [.inputTooLarge(bytes: 2, limit: 1)]
         }
     }
 
@@ -24,7 +25,7 @@ final class LoadFailureCopyTests: XCTestCase {
         let seeds: [FilamentError] = [
             .notAZipArchive, .missingModelPart, .malformedXML(""), .entryTooLarge(path: "", size: 0, limit: 0),
             .unsupportedCompression(method: 0), .corruptArchive(""), .malformedMesh(""),
-            .meshTooLarge(triangles: 0, limit: 0), .cancelled, .archiveTooLarge(limit: 0),
+            .meshTooLarge(triangles: 0, limit: 0), .cancelled, .archiveTooLarge(limit: 0), .inputTooLarge(bytes: 0, limit: 0),
         ]
         return seeds.flatMap(samples(for:))
     }
